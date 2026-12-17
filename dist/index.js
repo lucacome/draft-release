@@ -50595,7 +50595,7 @@ async function getContext(source) {
     return cachedGitContext;
 }
 
-/*! js-yaml 5.5.0 https://github.com/nodeca/js-yaml @license MIT */
+/*! js-yaml 5.6.0 https://github.com/nodeca/js-yaml @license MIT */
 //#region src/tag.ts
 /**
 * Returned by a scalar resolver when the source does not match its tag.
@@ -50616,6 +50616,7 @@ function defineScalarTag(tagName, options) {
 		matchByTagPrefix: options.matchByTagPrefix ?? false,
 		implicitFirstChars: options.implicitFirstChars ?? null,
 		resolve: options.resolve,
+		checkPattern: options.checkPattern ?? ((source) => options.resolve(source, false, tagName) !== NOT_RESOLVED),
 		identify: options.identify,
 		represent: options.represent ?? ((data) => String(data)),
 		representTagName: options.representTagName ?? (() => tagName)
@@ -50848,10 +50849,13 @@ function parseYamlInteger$2(source) {
 	if (value.startsWith("0x")) return sign * parseInt(value.slice(2), 16);
 	return sign * parseInt(value, 10);
 }
+function checkYamlInteger$2(source) {
+	return YAML_INTEGER_IMPLICIT_PATTERN$1.test(source);
+}
 function resolveYamlInteger$2(source, isExplicit) {
 	if (isExplicit) {
 		if (!YAML_INTEGER_EXPLICIT_PATTERN$1.test(source)) return NOT_RESOLVED;
-	} else if (!YAML_INTEGER_IMPLICIT_PATTERN$1.test(source)) return NOT_RESOLVED;
+	} else if (!checkYamlInteger$2(source)) return NOT_RESOLVED;
 	const result = parseYamlInteger$2(source);
 	return Number.isFinite(result) ? result : NOT_RESOLVED;
 }
@@ -50864,6 +50868,7 @@ var intCoreTag = defineScalarTag("tag:yaml.org,2002:int", {
 		..."0123456789"
 	],
 	resolve: resolveYamlInteger$2,
+	checkPattern: checkYamlInteger$2,
 	identify: (object) => Number.isInteger(object) && !Object.is(object, -0) && object.toString(10).indexOf("e") < 0,
 	represent: (object) => object.toString(10)
 });
@@ -50883,10 +50888,13 @@ function parseYamlInteger$1(source) {
 	if (value.startsWith("0x")) return sign * parseInt(value.slice(2), 16);
 	return sign * parseInt(value, 10);
 }
+function checkYamlInteger$1(source) {
+	return YAML_INTEGER_IMPLICIT_PATTERN.test(source);
+}
 function resolveYamlInteger$1(source, isExplicit) {
 	if (isExplicit) {
 		if (!YAML_INTEGER_EXPLICIT_PATTERN.test(source)) return NOT_RESOLVED;
-	} else if (!YAML_INTEGER_IMPLICIT_PATTERN.test(source)) return NOT_RESOLVED;
+	} else if (!checkYamlInteger$1(source)) return NOT_RESOLVED;
 	const result = parseYamlInteger$1(source);
 	return Number.isFinite(result) ? result : NOT_RESOLVED;
 }
@@ -50895,6 +50903,7 @@ var intJsonTag = defineScalarTag("tag:yaml.org,2002:int", {
 	implicit: true,
 	implicitFirstChars: ["-", ..."0123456789"],
 	resolve: resolveYamlInteger$1,
+	checkPattern: checkYamlInteger$1,
 	identify: (object) => Number.isInteger(object) && !Object.is(object, -0) && object.toString(10).indexOf("e") < 0,
 	represent: (object) => object.toString(10)
 });
@@ -50918,8 +50927,11 @@ function parseYamlInteger(source) {
 	if (value !== "0" && value[0] === "0") return sign * parseInt(value, 8);
 	return sign * parseInt(value, 10);
 }
+function checkYamlInteger(source) {
+	return YAML_INTEGER_PATTERN.test(source);
+}
 function resolveYamlInteger(source) {
-	if (!YAML_INTEGER_PATTERN.test(source)) return NOT_RESOLVED;
+	if (!checkYamlInteger(source)) return NOT_RESOLVED;
 	const result = parseYamlInteger(source);
 	return Number.isFinite(result) ? result : NOT_RESOLVED;
 }
@@ -50932,6 +50944,7 @@ var intYaml11Tag = defineScalarTag("tag:yaml.org,2002:int", {
 		..."0123456789"
 	],
 	resolve: resolveYamlInteger,
+	checkPattern: checkYamlInteger,
 	identify: (object) => Number.isInteger(object) && !Object.is(object, -0) && object.toString(10).indexOf("e") < 0,
 	represent: (object) => object.toString(10)
 });
@@ -50939,8 +50952,11 @@ var intYaml11Tag = defineScalarTag("tag:yaml.org,2002:int", {
 //#region src/tag/scalar/float_core.ts
 var YAML_FLOAT_PATTERN$1 = /* @__PURE__ */ new RegExp("^(?:[-+]?[0-9]+(?:\\.[0-9]*)?(?:[eE][-+]?[0-9]+)?|[-+]?\\.[0-9]+(?:[eE][-+]?[0-9]+)?|[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$");
 var YAML_FLOAT_SPECIAL_PATTERN$1 = /* @__PURE__ */ new RegExp("^(?:[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$");
+function checkYamlFloat$2(source) {
+	return YAML_FLOAT_PATTERN$1.test(source);
+}
 function resolveYamlFloat$2(source) {
-	if (!YAML_FLOAT_PATTERN$1.test(source)) return NOT_RESOLVED;
+	if (!checkYamlFloat$2(source)) return NOT_RESOLVED;
 	let value = source.toLowerCase();
 	const sign = value[0] === "-" ? -1 : 1;
 	if ("+-".includes(value[0])) value = value.slice(1);
@@ -50968,6 +50984,7 @@ var floatCoreTag = defineScalarTag("tag:yaml.org,2002:float", {
 		..."0123456789"
 	],
 	resolve: resolveYamlFloat$2,
+	checkPattern: checkYamlFloat$2,
 	identify: (object) => typeof object === "number" && (!Number.isInteger(object) || Object.is(object, -0) || object.toString(10).indexOf("e") >= 0),
 	represent: representYamlFloat$2
 });
@@ -50975,6 +50992,9 @@ var floatCoreTag = defineScalarTag("tag:yaml.org,2002:float", {
 //#region src/tag/scalar/float_json.ts
 var YAML_FLOAT_IMPLICIT_PATTERN = /* @__PURE__ */ new RegExp("^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]*)?(?:[eE][-+]?[0-9]+)?$");
 var YAML_FLOAT_EXPLICIT_PATTERN = /* @__PURE__ */ new RegExp("^(?:[-+]?[0-9]+(?:\\.[0-9]*)?(?:[eE][-+]?[0-9]+)?|[-+]?\\.[0-9]+(?:[eE][-+]?[0-9]+)?|[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$");
+function checkYamlFloat$1(source) {
+	return YAML_FLOAT_IMPLICIT_PATTERN.test(source);
+}
 function resolveYamlFloat$1(source, isExplicit) {
 	if (isExplicit) {
 		if (!YAML_FLOAT_EXPLICIT_PATTERN.test(source)) return NOT_RESOLVED;
@@ -50986,7 +51006,7 @@ function resolveYamlFloat$1(source, isExplicit) {
 		const result = sign * parseFloat(value);
 		return Number.isFinite(result) ? result : NOT_RESOLVED;
 	}
-	if (!YAML_FLOAT_IMPLICIT_PATTERN.test(source)) return NOT_RESOLVED;
+	if (!checkYamlFloat$1(source)) return NOT_RESOLVED;
 	const result = Number(source);
 	if (Number.isFinite(result)) return result;
 	return NOT_RESOLVED;
@@ -51004,6 +51024,7 @@ var floatJsonTag = defineScalarTag("tag:yaml.org,2002:float", {
 	implicit: true,
 	implicitFirstChars: ["-", ..."0123456789"],
 	resolve: resolveYamlFloat$1,
+	checkPattern: checkYamlFloat$1,
 	identify: (object) => typeof object === "number" && (!Number.isInteger(object) || Object.is(object, -0) || object.toString(10).indexOf("e") >= 0),
 	represent: representYamlFloat$1
 });
@@ -51011,8 +51032,11 @@ var floatJsonTag = defineScalarTag("tag:yaml.org,2002:float", {
 //#region src/tag/scalar/float_yaml11.ts
 var YAML_FLOAT_PATTERN = /* @__PURE__ */ new RegExp("^(?:[-+]?(?:(?:[0-9][0-9_]*)?\\.[0-9_]*)(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\\.[0-9_]*|[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$");
 var YAML_FLOAT_SPECIAL_PATTERN = /* @__PURE__ */ new RegExp("^(?:[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$");
+function checkYamlFloat(source) {
+	return YAML_FLOAT_PATTERN.test(source);
+}
 function resolveYamlFloat(source) {
-	if (!YAML_FLOAT_PATTERN.test(source)) return NOT_RESOLVED;
+	if (!checkYamlFloat(source)) return NOT_RESOLVED;
 	let value = source.toLowerCase().replace(/_/g, "");
 	const sign = value[0] === "-" ? -1 : 1;
 	if ("+-".includes(value[0])) value = value.slice(1);
@@ -51044,6 +51068,7 @@ var floatYaml11Tag = defineScalarTag("tag:yaml.org,2002:float", {
 		..."0123456789"
 	],
 	resolve: resolveYamlFloat,
+	checkPattern: checkYamlFloat,
 	identify: (object) => typeof object === "number" && (!Number.isInteger(object) || Object.is(object, -0) || object.toString(10).indexOf("e") >= 0),
 	represent: representYamlFloat
 });
@@ -51099,6 +51124,9 @@ function makeUtcDate(year, month, day, hour = 0, minute = 0, second = 0, fractio
 	date.setUTCFullYear(year, month, day);
 	return date;
 }
+function checkYamlTimestamp(source) {
+	return YAML_DATE_REGEXP.test(source) || YAML_TIMESTAMP_REGEXP.test(source);
+}
 function resolveYamlTimestamp(source) {
 	let match = YAML_DATE_REGEXP.exec(source);
 	if (match === null) match = YAML_TIMESTAMP_REGEXP.exec(source);
@@ -51141,6 +51169,7 @@ var timestampTag = defineScalarTag("tag:yaml.org,2002:timestamp", {
 	implicit: true,
 	implicitFirstChars: [..."0123456789"],
 	resolve: resolveYamlTimestamp,
+	checkPattern: checkYamlTimestamp,
 	identify: (object) => object instanceof Date,
 	represent: (object) => object.toISOString()
 });
@@ -51476,6 +51505,12 @@ var Schema = class Schema {
 			tag
 		};
 	}
+	/** @internal */
+	checkImplicitScalarTag(source) {
+		const candidates = this.implicitScalarByFirstChar.get(source.charAt(0)) ?? this.implicitScalarAnyFirstChar;
+		for (const tag of candidates) if (tag.checkPattern(source)) return tag;
+		return this.defaultScalarTag;
+	}
 	/**
 	* Creates a new schema with the specified tags added. If a tag already
 	* exists, it is replaced by the specified tag.
@@ -51566,24 +51601,18 @@ var YAML11_SCHEMA = new Schema([
 * variants from YAML 1.1 and YAML 1.2 so strings matching any of them are
 * quoted. This makes the generated YAML more compatible with other parsers.
 *
-* The schema is based on YAML 1.1, but extends `!!int` and `!!float` to accept
-* both YAML 1.1 and Core Schema forms, since Core Schema supports some forms
-* that YAML 1.1 does not.
+* The schema is based on YAML 1.1, but extends `!!int` and `!!float` patterns
+* with Core Schema forms, since Core Schema supports some forms that YAML 1.1
+* does not.
 *
 * @category Schemas
 */
 YAML11_SCHEMA.withTags({
 	...intYaml11Tag,
-	resolve: (source, isExplicit, tagName) => {
-		const result = intYaml11Tag.resolve(source, isExplicit, tagName);
-		return result === NOT_RESOLVED ? intCoreTag.resolve(source, isExplicit, tagName) : result;
-	}
+	checkPattern: (source) => intYaml11Tag.checkPattern(source) || intCoreTag.checkPattern(source)
 }, {
 	...floatYaml11Tag,
-	resolve: (source, isExplicit, tagName) => {
-		const result = floatYaml11Tag.resolve(source, isExplicit, tagName);
-		return result === NOT_RESOLVED ? floatCoreTag.resolve(source, isExplicit, tagName) : result;
-	}
+	checkPattern: (source) => floatYaml11Tag.checkPattern(source) || floatCoreTag.checkPattern(source)
 });
 //#endregion
 //#region src/tag/mapping/real_map.ts
@@ -51635,22 +51664,42 @@ defineMappingTag("tag:yaml.org,2002:map", {
 });
 //#endregion
 //#region src/tag/mapping/legacy_map.ts
+var MAX_SEQ_KEY_ITEMS = 20;
+var MAX_SEQ_KEY_LENGTH = 256;
 function normalizeKey(key) {
 	if (Array.isArray(key)) {
-		const array = Array.prototype.slice.call(key);
-		for (let index = 0; index < array.length; index++) {
-			if (Array.isArray(array[index])) return null;
-			if (typeof array[index] === "object" && Object.prototype.toString.call(array[index]) === "[object Object]") array[index] = "[object Object]";
+		let result = "";
+		for (let index = 0; index < key.length; index++) {
+			if (index === MAX_SEQ_KEY_ITEMS || result.length === MAX_SEQ_KEY_LENGTH) return result + "...";
+			let item = key[index];
+			if (Array.isArray(item)) return null;
+			if (index > 0) result += ",";
+			const remaining = MAX_SEQ_KEY_LENGTH - result.length;
+			if (item === null || item === void 0) item = "";
+			else if (typeof item === "object") {
+				const cls = Object.prototype.toString.call(item);
+				if (cls === "[object Object]") item = "[object Object]";
+				else if (cls === "[object Uint8Array]") item = "[Binary]";
+			}
+			const part = String(item);
+			if (part.length > remaining) return result + part.slice(0, remaining) + "...";
+			result += part;
 		}
-		return String(array);
+		return result;
 	}
-	if (typeof key === "object" && Object.prototype.toString.call(key) === "[object Object]") return "[object Object]";
+	if (typeof key === "object" && key !== null) {
+		const cls = Object.prototype.toString.call(key);
+		if (cls === "[object Object]") return "[object Object]";
+		if (cls === "[object Uint8Array]") return null;
+	}
 	return String(key);
 }
 /**
-* This implementation exists solely to reproduce v4 behavior exactly. Its use
-* is strongly discouraged. If complex or non-string keys are needed, use
-* {@link realMapTag} instead.
+* This implementation preserves v4-style key coercion, but truncates sequence
+* keys after 20 elements or 256 characters, appending `...` when truncated.
+* Binary keys are rejected; binary elements of sequence keys become `[Binary]`.
+* Its use is strongly discouraged. If complex or non-string keys are needed,
+* use {@link realMapTag} instead.
 *
 * @category Tags
 */
@@ -51664,7 +51713,7 @@ defineMappingTag("tag:yaml.org,2002:map", {
 	},
 	addPair: (container, key, value) => {
 		const normalizedKey = normalizeKey(key);
-		if (normalizedKey === null) return "nested arrays are not supported inside keys";
+		if (normalizedKey === null) return Array.isArray(key) ? "nested arrays are not supported inside keys" : "binary keys are not supported";
 		if (normalizedKey === "__proto__") Object.defineProperty(container, normalizedKey, {
 			value,
 			enumerable: true,
@@ -53025,9 +53074,9 @@ function parseNode(state, parentIndent, nodeContext, allowToSeek, allowCompact, 
 	}
 	if (indentStatus === 1) while (true) {
 		const ch = state.input.charCodeAt(state.position);
-		const propertyState = snapshotState(state);
-		if (atNewLine && indentStatus !== 1 && (ch === 33 || ch === 38)) break;
-		if (atNewLine && allowBlockStyles && (props.tagStart !== NO_RANGE$1 || props.anchorStart !== NO_RANGE$1) && (ch === 33 || ch === 38)) {
+		if (ch !== 33 && ch !== 38) break;
+		if (atNewLine && indentStatus !== 1) break;
+		if (atNewLine && allowBlockStyles && (props.tagStart !== NO_RANGE$1 || props.anchorStart !== NO_RANGE$1)) {
 			const fallbackState = snapshotState(state);
 			const flowIndent = parentIndent + 1;
 			if (readBlockMapping(state, state.position - state.lineStart, flowIndent, props) && state.events[fallbackState.eventsLength]?.type === EVENT_ID.MAPPING) {
@@ -53037,6 +53086,7 @@ function parseNode(state, parentIndent, nodeContext, allowToSeek, allowCompact, 
 			restoreState(state, fallbackState);
 		}
 		if (atNewLine && (ch === 33 && props.tagStart !== NO_RANGE$1 || ch === 38 && props.anchorStart !== NO_RANGE$1)) break;
+		const propertyState = snapshotState(state);
 		if (!readTagProperty(state, props, nodeContext === CONTEXT_FLOW_IN) && !readAnchorProperty(state, props)) break;
 		if (propertyStart === null) propertyStart = propertyState;
 		if (skipSeparationSpace(state, true)) {
@@ -53136,8 +53186,10 @@ function readDocument(state) {
 	} else if (hasDirectives) throwError(state, "directives end mark is expected");
 	const documentEventIndex = state.events.length;
 	if (!explicitStart && state.position === state.lineStart && state.input.charCodeAt(state.position) === 46 && testDocumentSeparator(state)) {
+		const markerLine = state.line;
 		state.position += 3;
 		skipSeparationSpace(state, true);
+		if (state.line === markerLine && state.position < state.length) throwError(state, "end of the stream or a document separator is expected");
 		return;
 	}
 	addDocumentEvent(state, explicitStart, false);
@@ -53265,6 +53317,7 @@ var DEFAULT_SCALAR_STYLE_RULES = {
 	doubleQuoteWhitespaceOnly,
 	applyForceQuotesOption,
 	tryLongOrMultilineAsBlock,
+	forbidRootBlockScalarWithIndentIndicator,
 	quoteInvalidPlain,
 	fallbackToDoubleQuoted
 };
@@ -53316,6 +53369,11 @@ function tryLongOrMultilineAsBlock(layout) {
 	}
 	if (shouldFold) layout.style = SCALAR_STYLE.FOLDED_BLOCK;
 	else if (multiline) layout.style = SCALAR_STYLE.LITERAL_BLOCK;
+}
+function forbidRootBlockScalarWithIndentIndicator(layout) {
+	if (layout.parent !== null) return;
+	if (layout.style !== SCALAR_STYLE.LITERAL_BLOCK && layout.style !== SCALAR_STYLE.FOLDED_BLOCK) return;
+	if (/^\n* /.test(layout.node.value)) layout.style = SCALAR_STYLE.DOUBLE_QUOTED;
 }
 function quoteInvalidPlain(layout) {
 	if (layout.style === SCALAR_STYLE.PLAIN && !hasBit(layout.allowedStylesMask, SCALAR_STYLE.PLAIN)) layout.style = _preferredQuotedStyle(layout);
