@@ -1,10 +1,20 @@
+import {randomUUID} from 'crypto'
 import * as github from '@actions/github'
 import * as core from '@actions/core'
-import {getRelease, createOrUpdateRelease, NEXT_RELEASE_SENTINEL} from './release.js'
+import {getRelease, createOrUpdateRelease, resolveReleaseTarget} from './release.js'
+import type {ReleaseTarget} from './release.js'
 import {generateReleaseNotes} from './notes.js'
-import {getVersionIncrease} from './version.js'
-import {getContext, getInputs, Inputs} from './context.js'
+import type {ReleaseNotes} from './notes.js'
+import {getContext, getInputs} from './context.js'
+import type {Inputs} from './context.js'
 
+/**
+ * Runs the draft-release action: resolves inputs and context, generates release notes (regenerating against the
+ * computed tag when it already exists on branch runs), computes the next version for branch runs, publishes the
+ * release, and sets action outputs.
+ *
+ * @returns Resolves when the action completes; failures are reported through `core.setFailed`
+ */
 export async function run(): Promise<void> {
   try {
     const inputs: Inputs = getInputs()
@@ -42,22 +52,72 @@ export async function run(): Promise<void> {
       })
     })
 
-    if (releaseData.nextRelease === NEXT_RELEASE_SENTINEL) {
-      // generate release notes for the next release
-      const releaseNotes = await generateReleaseNotes(client, inputs, releaseData)
-      const versionIncrease = await getVersionIncrease(releaseData, inputs, releaseNotes)
-      if (!versionIncrease) {
-        throw new Error(
-          `Could not compute next version from latest release '${releaseData.latestRelease}'. Ensure it is a valid semver tag.`,
-        )
+    let notes: ReleaseNotes
+    let target: ReleaseTarget
+    if (!releaseData.isTag) {
+      // Branch run: the notes determine the version bump before the next tag exists.
+      // Use a fresh placeholder tag so an existing tag named "next" can never become the target.
+      notes = await generateReleaseNotes(client, inputs, {
+        tagName: `next-placeholder-${randomUUID()}`,
+        latestRelease: releaseData.latestRelease,
+        targetCommitish: releaseData.branch,
+        isTag: false,
+      })
+      releaseData.nextRelease = notes.nextVersion
+      target = resolveReleaseTarget(releaseData, context.sha)
+      let existingTagRefs = await client.rest.git.listMatchingRefs({
+        ...context.repo,
+        ref: `tags/${releaseData.nextRelease}`,
+      })
+      const hasExactTag = (): boolean => existingTagRefs.data.some((ref) => ref.ref === `refs/tags/${releaseData.nextRelease}`)
+      if (!inputs.dryRun && target.releaseToUpdate?.tag_name !== releaseData.nextRelease) {
+        const publishedRelease = releaseData.releases.find((release) => !release.draft && release.tag_name === releaseData.nextRelease)
+        if (publishedRelease !== undefined) {
+          throw new Error(
+            `Release for tag '${releaseData.nextRelease}' already exists and is published; refusing to create a duplicate draft.`,
+          )
+        }
       }
-      releaseData.nextRelease = 'v' + versionIncrease
+      if (!hasExactTag()) {
+        // Revalidate before accepting the placeholder notes body; this narrows, but cannot close, the tag-creation race.
+        existingTagRefs = await client.rest.git.listMatchingRefs({
+          ...context.repo,
+          ref: `tags/${releaseData.nextRelease}`,
+        })
+      }
+      if (hasExactTag()) {
+        // The computed tag already exists: regenerate notes against that tag so later changes are excluded.
+        notes = await generateReleaseNotes(client, inputs, {
+          tagName: releaseData.nextRelease,
+          latestRelease: releaseData.latestRelease,
+          targetCommitish: releaseData.branch,
+          isTag: true,
+        })
+        releaseData.nextRelease = notes.nextVersion
+      }
+    } else {
+      target = resolveReleaseTarget(releaseData, context.sha)
+      notes = await generateReleaseNotes(client, inputs, {
+        tagName: releaseData.nextRelease,
+        latestRelease: releaseData.latestRelease,
+        targetCommitish: target.targetCommitish,
+        isTag: releaseData.isTag,
+      })
+      releaseData.nextRelease = notes.nextVersion
     }
-    core.setOutput('version', releaseData.nextRelease)
+    core.setOutput('version', notes.nextVersion)
+    core.setOutput('release-notes', notes.body.trim())
+    core.setOutput('release-sections', JSON.stringify(notes.sections))
+    if (notes.header !== undefined) {
+      core.setOutput('release-header', notes.header.trim())
+    }
+    if (notes.footer !== undefined) {
+      core.setOutput('release-footer', notes.footer.trim())
+    }
 
-    // create or update release
-
-    await createOrUpdateRelease(client, inputs, releaseData)
+    const {releaseId, releaseUrl} = await createOrUpdateRelease(client, inputs, releaseData, notes, target)
+    core.setOutput('release-id', releaseId)
+    core.setOutput('release-url', releaseUrl)
   } catch (error) {
     if (error instanceof Error) core.setFailed(error.message)
   }

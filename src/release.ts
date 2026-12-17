@@ -1,12 +1,11 @@
 import * as github from '@actions/github'
 import * as core from '@actions/core'
-import {components as OctoOpenApiTypes} from '@octokit/openapi-types'
-import {generateReleaseNotes} from './notes.js'
-import {getContext, Inputs} from './context.js'
+import type {components as OctoOpenApiTypes} from '@octokit/openapi-types'
+import {getContext} from './context.js'
+import type {Inputs} from './context.js'
+import type {ReleaseNotes} from './notes.js'
 
 type Release = OctoOpenApiTypes['schemas']['release']
-
-export const NEXT_RELEASE_SENTINEL = 'next'
 
 export type ReleaseData = {
   latestRelease: string
@@ -16,6 +15,63 @@ export type ReleaseData = {
   nextRelease: string
 }
 
+export interface ReleaseReference {
+  releaseId: string
+  releaseUrl: string
+}
+
+type ReleaseSelection = Pick<ReleaseData, 'releases' | 'nextRelease' | 'isTag' | 'branch'>
+
+export interface ReleaseTarget {
+  releaseToUpdate: Release | undefined
+  targetCommitish: string
+}
+
+/**
+ * Selects the existing release that the current run should update, if any.
+ *
+ * Tag runs prefer a same-tag draft, then a same-tag published release. Branch runs match the target tag on the
+ * branch first, then fall back to the most recent draft on that branch.
+ *
+ * @param selection - Release selection fields: sorted releases, next release, tag flag, and branch name
+ * @returns The release to update, or `undefined` when a new release should be created
+ */
+export function selectReleaseToUpdate({releases, nextRelease, isTag, branch}: ReleaseSelection): Release | undefined {
+  if (isTag) {
+    const sameTagDraft = releases.find((release) => release.draft && release.tag_name === nextRelease)
+    const sameTagPublished = releases.find((release) => !release.draft && release.tag_name === nextRelease)
+    return sameTagDraft ?? sameTagPublished
+  }
+
+  return (
+    releases.find((release) => release.draft && release.tag_name === nextRelease && release.target_commitish === branch) ??
+    releases.find((release) => release.draft && release.target_commitish === branch)
+  )
+}
+
+/**
+ * Resolves the release to update and the target commitish for the current run.
+ *
+ * Tag runs use the matched release's target commitish (falling back to the current commit); branch runs target
+ * the branch itself.
+ *
+ * @param selection - Release selection fields: sorted releases, next release, tag flag, and branch name
+ * @param contextSha - Commit SHA used as the tag-run target when no release matches
+ * @returns The release to update (if any) and the target commitish
+ */
+export function resolveReleaseTarget(selection: ReleaseSelection, contextSha: string): ReleaseTarget {
+  const releaseToUpdate = selectReleaseToUpdate(selection)
+  const targetCommitish = selection.isTag ? (releaseToUpdate?.target_commitish ?? contextSha) : selection.branch
+  return {releaseToUpdate, targetCommitish}
+}
+
+/**
+ * Fetches releases and determines the latest version and next release target for the current context.
+ *
+ * @param client - Octokit client used to list releases
+ * @param inputs - Parsed action inputs
+ * @returns Release metadata for the run: latest version, releases, branch/tag state, and next release
+ */
 export async function getRelease(client: ReturnType<typeof github.getOctokit>, inputs: Inputs): Promise<ReleaseData> {
   const releaseResponse: ReleaseData = {
     latestRelease: 'v0.0.0',
@@ -42,20 +98,22 @@ export async function getRelease(client: ReturnType<typeof github.getOctokit>, i
     releaseResponse.branch = isTag ? 'tag' : context.ref.replace('refs/heads/', '')
     releaseResponse.isTag = isTag
     core.debug(`Current branch: ${releaseResponse.branch}`)
-    releaseResponse.nextRelease = isTag ? context.ref.replace('refs/tags/', '') : NEXT_RELEASE_SENTINEL
+    releaseResponse.nextRelease = isTag ? context.ref.replace('refs/tags/', '') : ''
 
     if (releases.length === 0) {
       core.debug(`No releases found`)
       return releaseResponse
     }
 
-    const releaseInCurrent = releases.find((release) => !release.draft && release.target_commitish === releaseResponse.branch)
+    const releaseInCurrent = isTag
+      ? undefined
+      : releases.find((release) => !release.draft && release.target_commitish === releaseResponse.branch)
 
     if (releaseInCurrent === undefined) {
       core.debug(`No release found for branch ${releaseResponse.branch}`)
 
-      // find latest release that is not a draft
-      const latestNonDraft = releases.find((release) => !release.draft)
+      // find latest release that is not a draft and is not the tag being released
+      const latestNonDraft = releases.find((release) => !release.draft && release.tag_name !== releaseResponse.nextRelease)
       if (latestNonDraft === undefined) {
         return releaseResponse
       }
@@ -71,42 +129,30 @@ export async function getRelease(client: ReturnType<typeof github.getOctokit>, i
   return releaseResponse
 }
 
+/**
+ * Creates or updates the release for the computed next version using precomputed release notes.
+ *
+ * @param client - Octokit client used to create or update the release
+ * @param inputs - Parsed action inputs, including publish and dry-run flags
+ * @param releaseData - Release metadata including the computed next version
+ * @param notes - Precomputed release notes to write to the release
+ * @param releaseTarget - Resolved release to update (if any) and target commitish
+ * @returns Release id and HTML URL (empty strings when dry-run skips the API calls)
+ */
 export async function createOrUpdateRelease(
   client: ReturnType<typeof github.getOctokit>,
   inputs: Inputs,
   releaseData: ReleaseData,
-): Promise<void> {
+  notes: ReleaseNotes,
+  releaseTarget: ReleaseTarget,
+): Promise<ReleaseReference> {
   const context = await getContext(inputs.context)
-  const releases = releaseData.releases
   const nextRelease = releaseData.nextRelease
   const isTagRun = releaseData.isTag
-
-  let releaseToUpdate: Release | undefined
-
-  if (isTagRun) {
-    const sameTagDraft = releases.find((release) => release.draft && release.tag_name === nextRelease)
-    const sameTagPublished = releases.find((release) => !release.draft && release.tag_name === nextRelease)
-
-    // Tag flow precedence:
-    // 1) Same tag draft
-    // 2) Same tag published release
-    // 3) Create a new release
-    releaseToUpdate = sameTagDraft ?? sameTagPublished
-  } else {
-    // Branch flow: match tag+branch first, then fall back to latest draft on branch.
-    releaseToUpdate = releases.find(
-      (release) => release.draft && release.tag_name === nextRelease && release.target_commitish === releaseData.branch,
-    )
-
-    if (releaseToUpdate === undefined) {
-      releaseToUpdate = releases.find((release) => release.draft && release.target_commitish === releaseData.branch)
-    }
-  }
+  const {releaseToUpdate, targetCommitish} = releaseTarget
 
   const draft = isTagRun ? (releaseToUpdate?.draft === false ? false : !inputs.publish) : true
-  const targetCommitish = isTagRun ? (releaseToUpdate?.target_commitish ?? context.sha) : releaseData.branch
   core.debug(`targetCommitish: ${targetCommitish}`)
-  const newReleaseNotes = await generateReleaseNotes(client, inputs, {...releaseData, branch: targetCommitish})
 
   let response
   if (!inputs.dryRun) {
@@ -115,7 +161,7 @@ export async function createOrUpdateRelease(
       tag_name: nextRelease,
       name: nextRelease,
       target_commitish: targetCommitish,
-      body: newReleaseNotes,
+      body: notes.body,
       draft: draft,
     }
 
@@ -134,7 +180,7 @@ export async function createOrUpdateRelease(
   core.info(separator)
   core.info(`latestRelease: ${releaseData.latestRelease}`)
   core.info(separator)
-  core.info(`releaseNotes: ${newReleaseNotes}`)
+  core.info(`releaseNotes: ${notes.body}`)
   core.info(separator)
   core.info(`releaseURL: ${response?.data?.html_url}`)
   core.info(separator)
@@ -142,7 +188,8 @@ export async function createOrUpdateRelease(
   core.debug(`${releaseToUpdate === undefined ? 'create' : 'update'}Release: ${JSON.stringify(response?.data, null, 2)}`)
   core.endGroup()
 
-  core.setOutput('release-notes', newReleaseNotes.trim())
-  core.setOutput('release-id', response?.data?.id !== undefined ? String(response.data.id) : '')
-  core.setOutput('release-url', response?.data?.html_url?.trim() ?? '')
+  return {
+    releaseId: response?.data?.id !== undefined ? String(response.data.id) : '',
+    releaseUrl: response?.data?.html_url?.trim() ?? '',
+  }
 }
