@@ -1424,10 +1424,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@octokit/openapi-types@npm:29.0.1, @octokit/openapi-types@npm:^29.0.1":
-  version: 29.0.1
-  resolution: "@octokit/openapi-types@npm:29.0.1"
-  checksum: 10c0/1f1550a7877bb23584396a976d3f3b71c8496a86c135072050ff7ddfc0cd816804373ccc233bafab3a31a0178114e2599846cf54416f32f310712fc05699c5f7
+"@octokit/openapi-types@npm:30.0.0":
+  version: 30.0.0
+  resolution: "@octokit/openapi-types@npm:30.0.0"
+  checksum: 10c0/c823b7905ee71830b489d26ec1dafacdf26d13a1464ed3c4f043e401158a0a77271578b61087da4579542ca190a024826bac6374b971b0d883594fd6717e2145
   languageName: node
   linkType: hard
 
@@ -1442,6 +1442,13 @@ __metadata:
   version: 28.0.0
   resolution: "@octokit/openapi-types@npm:28.0.0"
   checksum: 10c0/1cb8d105a4771df98ab3f34809b48ae6fafa516e66b9e6d9e0c5bc5f4fbb98dd209ad25c6e941745841b7bb20a35b799d155ec198028548fab1c4fd4e4f8cf9f
+  languageName: node
+  linkType: hard
+
+"@octokit/openapi-types@npm:^29.0.1":
+  version: 29.0.1
+  resolution: "@octokit/openapi-types@npm:29.0.1"
+  checksum: 10c0/1f1550a7877bb23584396a976d3f3b71c8496a86c135072050ff7ddfc0cd816804373ccc233bafab3a31a0178114e2599846cf54416f32f310712fc05699c5f7
   languageName: node
   linkType: hard
 
@@ -5862,7 +5869,7 @@ __metadata:
     "@eslint/eslintrc": "npm:3.3.7"
     "@eslint/js": "npm:10.0.1"
     "@jest/globals": "npm:30.5.2"
-    "@octokit/openapi-types": "npm:29.0.1"
+    "@octokit/openapi-types": "npm:30.0.0"
     "@rollup/plugin-commonjs": "npm:29.1.2"
     "@rollup/plugin-node-resolve": "npm:16.1.0"
     "@rollup/plugin-typescript": "npm:12.4.0"
