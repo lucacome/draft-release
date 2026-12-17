@@ -57,8 +57,9 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
   This query filters native open blockers; the loop then checks any fallback `Blocked by: #<n>` line in a candidate's body and emits it only when every referenced issue is closed:
 
   ```bash
+  set -o pipefail
   gh api --paginate repos/{owner}/{repo}/issues/<map>/sub_issues \
-    --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and .issue_dependencies_summary.blocked_by == 0) | [.number, .html_url, .title, ((.body // "") | split("\n") | map(select(test("(?i)^\\s*Blocked by:"))) | first // "")] | @tsv' |
+    --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and ((.issue_dependencies_summary.blocked_by // 0) == 0)) | [.number, .html_url, .title, ((.body // "") | split("\n") | map(select(test("(?i)^\\s*Blocked by:"))) | first // "")] | @tsv' |
   while IFS=$'\t' read -r number url title blockedLine; do
     blocked=0
     for ref in $(printf '%s\n' "$blockedLine" | grep -o '#[0-9]\+' || true); do
