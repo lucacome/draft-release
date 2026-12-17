@@ -5656,14 +5656,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"js-yaml@npm:5.5.0, js-yaml@npm:^5.5.0":
-  version: 5.5.0
-  resolution: "js-yaml@npm:5.5.0"
+"js-yaml@npm:5.6.0, js-yaml@npm:^5.5.0":
+  version: 5.6.0
+  resolution: "js-yaml@npm:5.6.0"
   dependencies:
     argparse: "npm:^3.0.3"
   bin:
     js-yaml: bin/js-yaml.mjs
-  checksum: 10c0/311619f44dd788657e9b81d4b5c60ff367441f364045e3796bc604a41f25819852748fb173ae82f2553d53cb609d7fdb79e0a74148892cb2c085eebe91839b53
+  checksum: 10c0/ce17a1209c69bdba8725dda4e9a2067eba89461dda23ed24cdfec7dab968b39e5fe1610c5d3cf2ab28588a2c93744ca270bbeb6f50dc618f076e5bd10c94e7fd
   languageName: node
   linkType: hard
 
@@ -5880,7 +5880,7 @@ __metadata:
     globals: "npm:17.15.0"
     handlebars: "npm:4.7.10"
     jest: "npm:30.5.2"
-    js-yaml: "npm:5.5.0"
+    js-yaml: "npm:5.6.0"
     prettier: "npm:3.10.3"
     rollup: "npm:4.71.0"
     semver: "npm:7.8.6"
