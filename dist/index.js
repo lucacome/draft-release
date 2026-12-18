@@ -53601,7 +53601,10 @@ function rebuildMarkdown(originalBody, processedSections, categories) {
  */
 function parseNotes(notes, major, minor) {
     const headings = notes.split(/\r?\n/).map((line) => line.trim());
-    const hasHeading = (title) => title !== '' && headings.includes(`### ${title}`);
+    const hasHeading = (title) => {
+        const normalizedTitle = title.trim();
+        return normalizedTitle !== '' && headings.includes(`### ${normalizedTitle}`);
+    };
     let notesType = 'patch';
     if (hasHeading(minor)) {
         notesType = 'minor';

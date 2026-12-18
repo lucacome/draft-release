@@ -237,7 +237,10 @@ function rebuildMarkdown(originalBody: string, processedSections: SectionData, c
  */
 export function parseNotes(notes: string, major: string, minor: string): string {
   const headings = notes.split(/\r?\n/).map((line) => line.trim())
-  const hasHeading = (title: string): boolean => title !== '' && headings.includes(`### ${title}`)
+  const hasHeading = (title: string): boolean => {
+    const normalizedTitle = title.trim()
+    return normalizedTitle !== '' && headings.includes(`### ${normalizedTitle}`)
+  }
 
   let notesType = 'patch'
 

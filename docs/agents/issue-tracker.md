@@ -51,14 +51,14 @@ Read it as in **Read an issue** above.
 Used by `/wayfinder`. The **map** is a single issue with **child** issues as tickets.
 
 - **Map**: a single issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body. `gh issue create --label wayfinder:map`.
-- **Child ticket**: an issue linked to the map as a GitHub sub-issue (see **Make an issue a sub-issue of a parent**). Where sub-issues aren't enabled, add the child to a task list in the map body and put `Part of #<map>` at the top of the child body. Labels: `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once claimed, the ticket is assigned to the driving dev.
+- **Child ticket**: an issue linked to the map as a GitHub sub-issue (see **Make an issue a sub-issue of a parent**). Where sub-issues aren't enabled, add the child to a task list in the map body and put `Part of #<map>` at the top of the child body. Labels: `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once a claim is confirmed, the ticket is assigned to the driving dev.
 - **Blocking**: see **Blocking** under Conventions.
-- **Frontier query**: list the map's open sub-issues with no assignee and no open blocker, in map order. Try candidates in order, winning each one through the **Claim** protocol below before starting work. This query filters native open blockers; the loop then checks any fallback `Blocked by: #<n>` line in a candidate's body and emits it only when every referenced issue is closed:
+- **Frontier query**: list the map's open sub-issues with no open blocker, in map order. Assigned issues stay in the query so stale claims do not strand them; **Eligibility** decides whether each candidate is claimable. Try candidates in order, winning each one through **Claim** before starting work. This query filters native open blockers; the loop then checks any fallback `Blocked by: #<n>` line in a candidate's body and emits it only when every referenced issue is closed:
 
   ```bash
   set -o pipefail
   gh api --paginate repos/{owner}/{repo}/issues/<map>/sub_issues \
-    --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and ((.issue_dependencies_summary.blocked_by // 0) == 0)) | [.number, .html_url, .title, ((.body // "") | split("\n") | map(select(test("(?i)^\\s*Blocked by:"))) | join(" "))] | @tsv' |
+    --jq '.[] | select(.state == "open" and ((.issue_dependencies_summary.blocked_by // 0) == 0)) | [.number, .html_url, .title, ((.body // "") | split("\n") | map(select(test("(?i)^\\s*Blocked by:"))) | join(" "))] | @tsv' |
   while IFS=$'\t' read -r number url title blockedLine; do
     blocked=0
     for ref in $(printf '%s\n' "$blockedLine" | grep -o '#[0-9]\+' || true); do
@@ -76,11 +76,25 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
   done
   ```
 
-  Without sub-issues, read the children from the map's task list instead, and drop any with an assignee or an open issue in its `Blocked by` line.
-- **Claim**: Post a claim marker containing a unique session ID (generate once per session, e.g. `uuidgen`) before any other write:
-  `gh issue comment <child-url> --body "Claimed by session <session-id>"`.
-  Re-read the ticket's claim comments and proceed only if this session's marker is the earliest non-stale claim for that candidate;
-  otherwise do not assign or start work and move to the next frontier candidate.
-  Treat claim markers older than one hour as stale and ignore them so an abandoned claim expires; do not delete another session's comment.
-  Once confirmed, assign yourself with `gh issue edit <child-url> --add-assignee @me`. The claim marker is the session's first write.
-- **Resolve**: `gh issue comment <child-url> --body "<answer>"`, then `gh issue close <child-url>`, then add a context pointer (gist + link) under the map's `## Decisions so far` heading.
+  Without sub-issues, read the children from the map's task list instead.
+- **Eligibility**: After the frontier query and again immediately before writing a claim marker, assigning yourself, or starting work,
+  re-read the ticket's live state, assignees, claim comments, and both blocker sources. Skip the candidate if it is closed, has an open native
+  or `Blocked by:` blocker, or another session holds an active claim. Skip assigned tickets except for abandoned-assignment recovery
+  under **Claim**; an assignment with no claim marker is manual and stays skipped.
+- **Claim**: Treat claim comments as a serialized log ordered by comment ID. Generate a unique session ID once per session (e.g. `uuidgen`)
+  and post a timestamped marker as the session's first write:
+  `gh issue comment <child-url> --body "Claimed by session <session-id> at <ISO-8601-UTC>"`.
+  Re-read the ticket's claim comments: ignore markers edited to start `Withdrawn claim by session <session-id>` and markers whose timestamp
+  is older than one hour. Of the remaining active markers, the lowest comment ID owns the ticket.
+  If another session's marker is earliest, edit your own marker to start `Withdrawn claim by session <session-id>` and move to the next
+  frontier candidate; never delete another session's comment. If your own previous claim on the ticket expired, stop rather than reviving it.
+  A claimant must still hold the earliest active claim immediately before assigning itself, starting work, or making any ownership-bearing
+  write; if it expired or another session owns the claim, stop without writing. While working, refresh the timestamp in your own active
+  marker at least every 30 minutes; an expired marker cannot be refreshed or revived.
+  Once confirmed and still current, assign yourself with `gh issue edit <child-url> --add-assignee @me`. Recover an abandoned assignment
+  only when its claim is expired and no active claim remains: win a fresh claim first, then replace the stale assignee with `@me`
+  (removing the old assignee if different).
+- **Resolve**: Re-read ticket state and claim ownership immediately before each write; proceed only if this session still holds the earliest
+  active claim, otherwise stop without commenting, closing, or updating the map.
+  `gh issue comment <child-url> --body "<answer>"`, then `gh issue close <child-url>`, then add a context pointer (gist + link) under the
+  map's `## Decisions so far` heading.
