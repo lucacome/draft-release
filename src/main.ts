@@ -65,6 +65,31 @@ export async function run(): Promise<void> {
     let target: ReleaseTarget
     let notesAreForExistingTag = false
     if (!releaseData.isTag) {
+      const resolveTargetAndCheckTag = async (): Promise<boolean> => {
+        target = resolveReleaseTarget(releaseData, context.sha)
+        let existingTagRefs = await client.rest.git.listMatchingRefs({
+          ...context.repo,
+          ref: `tags/${releaseData.nextRelease}`,
+        })
+        const hasExactTag = (): boolean => existingTagRefs.data.some((ref) => ref.ref === `refs/tags/${releaseData.nextRelease}`)
+        if (!inputs.dryRun && target.releaseToUpdate?.tag_name !== releaseData.nextRelease) {
+          const publishedRelease = releaseData.releases.find((release) => !release.draft && release.tag_name === releaseData.nextRelease)
+          if (publishedRelease !== undefined) {
+            throw new Error(
+              `Release for tag '${releaseData.nextRelease}' already exists and is published; refusing to create a duplicate draft.`,
+            )
+          }
+        }
+        if (!hasExactTag()) {
+          // Revalidate before accepting the placeholder notes body; this narrows, but cannot close, the tag-creation race.
+          existingTagRefs = await client.rest.git.listMatchingRefs({
+            ...context.repo,
+            ref: `tags/${releaseData.nextRelease}`,
+          })
+        }
+        return hasExactTag()
+      }
+
       // Branch run: the notes determine the version bump before the next tag exists.
       // Use a fresh placeholder tag so an existing tag named "next" can never become the target.
       const initialBranchSha = await getBranchHeadSha(client, context.repo, releaseData.branch)
@@ -75,28 +100,27 @@ export async function run(): Promise<void> {
         isTag: false,
       })
       releaseData.nextRelease = notes.nextVersion
-      target = resolveReleaseTarget(releaseData, context.sha)
-      let existingTagRefs = await client.rest.git.listMatchingRefs({
-        ...context.repo,
-        ref: `tags/${releaseData.nextRelease}`,
-      })
-      const hasExactTag = (): boolean => existingTagRefs.data.some((ref) => ref.ref === `refs/tags/${releaseData.nextRelease}`)
-      if (!inputs.dryRun && target.releaseToUpdate?.tag_name !== releaseData.nextRelease) {
-        const publishedRelease = releaseData.releases.find((release) => !release.draft && release.tag_name === releaseData.nextRelease)
-        if (publishedRelease !== undefined) {
-          throw new Error(
-            `Release for tag '${releaseData.nextRelease}' already exists and is published; refusing to create a duplicate draft.`,
-          )
+      let hasExactTag = await resolveTargetAndCheckTag()
+
+      if (!hasExactTag && (await getBranchHeadSha(client, context.repo, releaseData.branch)) !== initialBranchSha) {
+        const previousNextRelease = releaseData.nextRelease
+        // The branch advanced since the probe: refresh notes against the current branch so the bump is recomputed.
+        notes = await generateReleaseNotes(client, inputs, {
+          tagName: `next-placeholder-${randomUUID()}`,
+          latestRelease: releaseData.latestRelease,
+          targetCommitish: releaseData.branch,
+          isTag: false,
+        })
+        releaseData.nextRelease = notes.nextVersion
+        if (releaseData.nextRelease !== previousNextRelease) {
+          // The version changed: repeat target selection, tag, and published-release checks for the new version.
+          hasExactTag = await resolveTargetAndCheckTag()
+        } else {
+          target = resolveReleaseTarget(releaseData, context.sha)
         }
       }
-      if (!hasExactTag()) {
-        // Revalidate before accepting the placeholder notes body; this narrows, but cannot close, the tag-creation race.
-        existingTagRefs = await client.rest.git.listMatchingRefs({
-          ...context.repo,
-          ref: `tags/${releaseData.nextRelease}`,
-        })
-      }
-      if (hasExactTag()) {
+
+      if (hasExactTag) {
         // The computed tag already exists: regenerate notes against that tag so later changes are excluded.
         notes = await generateReleaseNotes(client, inputs, {
           tagName: releaseData.nextRelease,
@@ -106,15 +130,6 @@ export async function run(): Promise<void> {
         })
         releaseData.nextRelease = notes.nextVersion
         notesAreForExistingTag = true
-      } else if ((await getBranchHeadSha(client, context.repo, releaseData.branch)) !== initialBranchSha) {
-        // The branch advanced since the probe: refresh notes against the current branch and computed tag.
-        notes = await generateReleaseNotes(client, inputs, {
-          tagName: releaseData.nextRelease,
-          latestRelease: releaseData.latestRelease,
-          targetCommitish: releaseData.branch,
-          isTag: true,
-        })
-        releaseData.nextRelease = notes.nextVersion
       }
     } else {
       target = resolveReleaseTarget(releaseData, context.sha)
@@ -140,6 +155,8 @@ export async function run(): Promise<void> {
     setNotesOutputs()
 
     const {releaseId, releaseUrl} = await createOrUpdateRelease(client, inputs, releaseData, notes, target)
+    core.setOutput('release-id', releaseId)
+    core.setOutput('release-url', releaseUrl)
     if (!releaseData.isTag && !inputs.dryRun && !notesAreForExistingTag) {
       // A tag created during publication can invalidate the placeholder branch notes; reconcile after writing.
       const publishedTagRefs = await client.rest.git.listMatchingRefs({
@@ -165,8 +182,6 @@ export async function run(): Promise<void> {
         setNotesOutputs()
       }
     }
-    core.setOutput('release-id', releaseId)
-    core.setOutput('release-url', releaseUrl)
   } catch (error) {
     if (error instanceof Error) core.setFailed(error.message)
   }

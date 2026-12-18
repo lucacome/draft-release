@@ -157,6 +157,23 @@ describe('groupDependencyUpdates', () => {
     })
   })
 
+  it('treats prerelease initial versions as earlier than final versions', async () => {
+    const sections = {
+      dependencies: [
+        '* Bump foo from 1.0rc1 to 1.0 by @dependabot in https://github.com/lucacome/draft-release/pull/344',
+        '* Bump foo from 1.0 to 1.1 by @dependabot in https://github.com/lucacome/draft-release/pull/345',
+      ],
+    }
+
+    const result = groupDependencyUpdates(sections)
+
+    expect(result).toEqual({
+      dependencies: [
+        '* Bump foo from 1.0rc1 to 1.1 by @dependabot in https://github.com/lucacome/draft-release/pull/344, https://github.com/lucacome/draft-release/pull/345',
+      ],
+    })
+  })
+
   it('groups mixed dependency updates with the same name', async () => {
     const sections = {
       dependencies: [

@@ -585,6 +585,53 @@ function isNewerVersion(newVersion: string, currentVersion: string, packageName:
  * @param currentInitialVersion - The current initial version to compare against
  * @returns True if the new initial version is earlier, false otherwise
  */
+const prereleasePattern = /^v?(\d+(?:\.\d+)*)(?:[-._]?(alpha|a|beta|b|rc|c|pre|preview|dev)[-._]?(\d*))?$/i
+const prereleaseRanks: Record<string, number> = {
+  dev: 0,
+  alpha: 1,
+  a: 1,
+  beta: 2,
+  b: 2,
+  rc: 3,
+  c: 3,
+  pre: 3,
+  preview: 3,
+}
+
+interface NumericVersion {
+  parts: number[]
+  prereleaseRank: number
+  prereleaseNumber: number
+}
+
+function parseNumericVersion(version: string): NumericVersion | undefined {
+  const match = version.trim().match(prereleasePattern)
+  if (!match) {
+    return undefined
+  }
+  const suffix = match[2]?.toLowerCase()
+  return {
+    parts: match[1].split('.').map((part) => parseInt(part, 10)),
+    prereleaseRank: suffix ? prereleaseRanks[suffix] : 4,
+    prereleaseNumber: suffix && match[3] ? parseInt(match[3], 10) : 0,
+  }
+}
+
+function isEarlierNumericVersion(initial: NumericVersion, current: NumericVersion): boolean {
+  const length = Math.max(initial.parts.length, current.parts.length)
+  for (let i = 0; i < length; i++) {
+    const initPart = initial.parts[i] ?? 0
+    const currentPart = current.parts[i] ?? 0
+    if (initPart !== currentPart) {
+      return initPart < currentPart
+    }
+  }
+  if (initial.prereleaseRank !== current.prereleaseRank) {
+    return initial.prereleaseRank < current.prereleaseRank
+  }
+  return initial.prereleaseNumber < current.prereleaseNumber
+}
+
 function isEarlierVersion(initialVersion: string, currentInitialVersion: string): boolean {
   if (!initialVersion || !currentInitialVersion) {
     return !!initialVersion
@@ -596,7 +643,13 @@ function isEarlierVersion(initialVersion: string, currentInitialVersion: string)
       return semver.lt(initialVersion, currentInitialVersion)
     }
 
-    // For non-semver versions, compare the full numeric sequence lexicographically
+    const parsedInitial = parseNumericVersion(initialVersion)
+    const parsedCurrent = parseNumericVersion(currentInitialVersion)
+    if (parsedInitial !== undefined && parsedCurrent !== undefined) {
+      return isEarlierNumericVersion(parsedInitial, parsedCurrent)
+    }
+
+    // For other non-semver versions, compare the numeric sequence lexicographically
     const initNumbers = initialVersion.match(/\d+/g) || []
     const groupInitNumbers = currentInitialVersion.match(/\d+/g) || []
 
