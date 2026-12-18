@@ -50,6 +50,7 @@ export default [
       parserOptions: {
         projectService: {
           allowDefaultProject: ['__fixtures__/*.ts', '__tests__/*.ts', 'eslint.config.mjs', 'jest.config.js', 'rollup.config.ts'],
+          maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 16,
         },
         tsconfigRootDir: import.meta.dirname,
       },

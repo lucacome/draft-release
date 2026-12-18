@@ -25,7 +25,7 @@ lib/              # tsc output from manual type-checks (gitignored, not used at 
 docs/agents/      # Agent skill configuration (issue tracker, domain docs)
 GLOSSARY.md       # Domain glossary
 action.yml        # GitHub Action definition
-rollup.config.ts  # Bundler config (ES module output, sourcemap)
+rollup.config.ts  # Bundler config (ES module output)
 eslint.config.mjs # ESLint flat config
 tsconfig.json     # TypeScript compiler options
 jest.config.js    # Jest config (ts-jest, ESM, coverage thresholds)
