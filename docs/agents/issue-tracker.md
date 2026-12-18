@@ -57,35 +57,45 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 
   ```bash
   set -o pipefail
-  gh api --paginate repos/{owner}/{repo}/issues/<map>/sub_issues \
-    --jq '.[] | select(.state == "open" and ((.issue_dependencies_summary.blocked_by // 0) == 0)) | [.number, .html_url, .title, ((.body // "") | split("\n") | map(select(test("(?i)^\\s*Blocked by:"))) | join(" "))] | @tsv' |
-  while IFS=$'\t' read -r number url title blockedLine; do
-    blocked=0
-    for ref in $(printf '%s\n' "$blockedLine" | grep -o '#[0-9]\+' || true); do
-      if ! state=$(gh issue view "${url%/*}/${ref#\#}" --json state --jq .state); then
-        exit 1
-      fi
-      if [ "$state" = "OPEN" ]; then
-        blocked=1
-        break
+  candidates=$(
+    gh api --paginate repos/{owner}/{repo}/issues/<map>/sub_issues \
+      --jq '.[] | select(.state == "open" and ((.issue_dependencies_summary.blocked_by // 0) == 0)) | [.number, .html_url, .title, ((.body // "") | split("\n") | map(select(test("(?i)^\\s*Blocked by:"))) | join(" "))] | @tsv' |
+    while IFS=$'\t' read -r number url title blockedLine; do
+      blocked=0
+      for ref in $(printf '%s\n' "$blockedLine" | grep -o '#[0-9]\+' || true); do
+        if ! state=$(gh issue view "${url%/*}/${ref#\#}" --json state --jq .state); then
+          exit 1
+        fi
+        if [ "$state" = "OPEN" ]; then
+          blocked=1
+          break
+        fi
+      done
+      if [ "$blocked" = 0 ]; then
+        printf '#%s %s %s\n' "$number" "$url" "$title"
       fi
     done
-    if [ "$blocked" = 0 ]; then
-      printf '#%s %s %s\n' "$number" "$url" "$title"
-    fi
-  done
+  ) || exit 1
+  if [ -n "$candidates" ]; then
+    printf '%s\n' "$candidates"
+  fi
   ```
 
   Without sub-issues, read the children from the map's task list instead.
 - **Eligibility**: After the frontier query and again immediately before writing a claim marker, assigning yourself, or starting work,
   re-read the ticket's live state, assignees, claim comments, and both blocker sources. Skip the candidate if it is closed, has an open native
-  or `Blocked by:` blocker, or another session holds an active claim. Skip assigned tickets except for abandoned-assignment recovery
-  under **Claim**; an assignment with no claim marker is manual and stays skipped.
-- **Claim**: Treat claim comments as a serialized log ordered by comment ID. Generate a unique session ID once per session (e.g. `uuidgen`)
-  and post a timestamped marker as the session's first write:
+  or `Blocked by:` blocker, or another session holds an active claim. Skip assigned tickets unless this session holds the confirmed active
+  claim for that ticket or the assignment is an abandoned assignment whose claim expired and no active claim remains (eligible for recovery
+  under **Claim**). Skip manual assignments with no claim marker and assignments held under another session's active claim. Once confirmed,
+  this session may assign itself, start work, and resolve while assigned to `@me` (replacing a stale assignee first).
+- **Claim**: Treat claim comments as a serialized log ordered by numeric comment ID. Generate a unique session ID once per session (e.g.
+  `uuidgen`) and post a timestamped marker as the session's first write:
   `gh issue comment <child-url> --body "Claimed by session <session-id> at <ISO-8601-UTC>"`.
+  Read claim comments and numeric IDs with `gh api --paginate repos/{owner}/{repo}/issues/<n>/comments` (using the child issue URL's owner and
+  repo), and edit only your own marker with `gh api --method PATCH repos/{owner}/{repo}/issues/comments/<comment-id> -f body="..."`.
+  Do not use `gh issue view --json comments` for claim ordering: it exposes node IDs and is capped.
   Re-read the ticket's claim comments: ignore markers edited to start `Withdrawn claim by session <session-id>` and markers whose timestamp
-  is older than one hour. Of the remaining active markers, the lowest comment ID owns the ticket.
+  is older than one hour. Of the remaining active markers, the lowest numeric comment ID owns the ticket.
   If another session's marker is earliest, edit your own marker to start `Withdrawn claim by session <session-id>` and move to the next
   frontier candidate; never delete another session's comment. If your own previous claim on the ticket expired, stop rather than reviving it.
   A claimant must still hold the earliest active claim immediately before assigning itself, starting work, or making any ownership-bearing
@@ -96,5 +106,8 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
   (removing the old assignee if different).
 - **Resolve**: Re-read ticket state and claim ownership immediately before each write; proceed only if this session still holds the earliest
   active claim, otherwise stop without commenting, closing, or updating the map.
-  `gh issue comment <child-url> --body "<answer>"`, then `gh issue close <child-url>`, then add a context pointer (gist + link) under the
-  map's `## Decisions so far` heading.
+  Post the answer with `gh issue comment <child-url> --body "<answer>"`, add the context pointer (gist + link) under the map's
+  `## Decisions so far` heading, and only then run `gh issue close <child-url>`.
+  Make retries idempotent: skip any answer comment or map pointer that is already present instead of duplicating it, so an interrupted resolve
+  can be resumed by a fresh confirmed claim. Recording the pointer before closing ensures a close cannot leave a closed child without its
+  pointer.

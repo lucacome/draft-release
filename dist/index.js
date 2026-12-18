@@ -53402,9 +53402,10 @@ async function getCategories(inputs) {
     // will still appear in the release notes. Implementing this requires filtering entries
     // returned by the GitHub generateReleaseNotes API call in generateReleaseNotes().
     return doc.changelog.categories.map((category) => {
+        const title = category?.title;
         return {
-            title: category.title,
-            labels: category.labels,
+            title: typeof title === 'string' ? title.trim() : '',
+            labels: category?.labels ?? [],
         };
     });
 }
