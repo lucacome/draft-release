@@ -8,8 +8,8 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Read an issue**: `gh issue view <number> --json number,title,body,labels,comments`.
 - **List issues**: `gh issue list --state open --limit 1000 --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'` with appropriate `--label` and `--state` filters.
   `gh issue list` defaults to 30 results and returns at most the `--limit` value (1,000 here); when more than 1,000 issues may match, use a paginated
-  `gh api --paginate 'repos/{owner}/{repo}/issues?state=open&labels=<comma-separated-labels>&per_page=100' --jq '.[] | select(.pull_request | not)'` query,
-  carrying any `--label` filters into the REST `labels` parameter (`/issues` includes pull requests, so filter them out).
+  `gh api --paginate 'repos/{owner}/{repo}/issues?state=<state>&labels=<comma-separated-labels>&per_page=100' --jq '.[] | select(.pull_request | not)'` query,
+  carrying any `--state` and `--label` filters into the REST `state` and `labels` parameters (`/issues` includes pull requests, so filter them out).
   That fallback returns raw REST issue objects where `comments` is only a count; for discussion bodies use `gh api --paginate repos/{owner}/{repo}/issues/<number>/comments --jq '.[].body'`.
   `gh issue list --json comments` also returns at most 100 comments per issue and omits the total count, so use the same comments endpoint when the full discussion is needed.
 - **Make an issue a sub-issue of a parent**: `gh issue create --parent <parent> ...`, or `gh issue edit <parent> --add-sub-issue <child>` afterwards (`gh` 2.94+). Older `gh`: `gh api --method POST repos/<owner>/<repo>/issues/<parent>/sub_issues -F sub_issue_id=<child-db-id>` (database id, as in **Blocking** below). Without sub-issues, put `Part of #<parent>` at the top of the child body.
@@ -17,7 +17,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
   `gh issue edit <child> --add-blocked-by <blocker>` (`gh` 2.94+). Older `gh`: `gh api --method POST repos/<owner>/<repo>/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-db-id>`,
   where `<blocker-db-id>` is the blocker's numeric **database id** (`gh api repos/<owner>/<repo>/issues/<n> --jq .id`, _not_ the `#number` or `node_id`). Where dependencies
   aren't available, fall back to a `Blocked by: #<n>, #<n>` line at the top of the child body. A ticket is unblocked when every blocker is closed.
-- **Count open blockers**: `gh api repos/<owner>/<repo>/issues/<n> --jq .issue_dependencies_summary.blocked_by` (open blockers only; 0 means startable). `gh issue view <n> --json blockedBy` also lists closed blockers, so filter it: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
+- **Count open blockers**: `gh api repos/<owner>/<repo>/issues/<n> --jq '.issue_dependencies_summary.blocked_by // 0'` counts native open blockers only; also check any `Blocked by: #<n>` line in the ticket body and count referenced issues that are still open (see **Frontier query**). A ticket is startable only when neither source lists an open blocker. `gh issue view <n> --json blockedBy` also lists closed blockers, so filter it: `--jq '[.blockedBy.nodes[] | select(.state == "OPEN")] | length'`.
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: post the explanation with `gh issue comment <number> --body "..."`, then `gh issue close <number>`. On an already-closed issue, `gh issue close --comment` drops the comment and still exits 0.
@@ -63,7 +63,7 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
   while IFS=$'\t' read -r number url title blockedLine; do
     blocked=0
     for ref in $(printf '%s\n' "$blockedLine" | grep -o '#[0-9]\+' || true); do
-      if ! state=$(gh issue view "${ref#\#}" --json state --jq .state); then
+      if ! state=$(gh issue view "${url%/*}/${ref#\#}" --json state --jq .state); then
         exit 1
       fi
       if [ "$state" = "OPEN" ]; then
@@ -71,7 +71,9 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
         break
       fi
     done
-    [ "$blocked" = 0 ] && printf '#%s %s %s\n' "$number" "$url" "$title"
+    if [ "$blocked" = 0 ]; then
+      printf '#%s %s %s\n' "$number" "$url" "$title"
+    fi
   done
   ```
 
