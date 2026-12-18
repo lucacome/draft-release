@@ -13,7 +13,7 @@ A workflow run triggered on a tag, where the tag fixes the release version and t
 _Avoid_: tag flow
 
 **Version bump**:
-The major, minor, or patch increment chosen for the next release from the **Categories** present in the **Release notes**; a major bump takes precedence over a minor one, and patch is the default.
+The major, minor, or patch increment chosen for the next release by checking whether the **Release notes** contain the headings for the configured major and minor **Categories**; other categories do not trigger a bump. A major bump takes precedence over a minor one, and patch is the default.
 _Avoid_: version increase
 
 **Release notes**:

@@ -79,7 +79,8 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
   Without sub-issues, read the children from the map's task list instead, and drop any with an assignee or an open issue in its `Blocked by` line.
 - **Claim**: Post a claim marker containing a unique session ID (generate once per session, e.g. `uuidgen`) before any other write:
   `gh issue comment <child-url> --body "Claimed by session <session-id>"`.
-  Re-read the ticket's claim comments and proceed only if this session's marker is the earliest claim for that candidate;
+  Re-read the ticket's claim comments and proceed only if this session's marker is the earliest non-stale claim for that candidate;
   otherwise do not assign or start work and move to the next frontier candidate.
+  Treat claim markers older than one hour as stale and ignore them so an abandoned claim expires; do not delete another session's comment.
   Once confirmed, assign yourself with `gh issue edit <child-url> --add-assignee @me`. The claim marker is the session's first write.
 - **Resolve**: `gh issue comment <child-url> --body "<answer>"`, then `gh issue close <child-url>`, then add a context pointer (gist + link) under the map's `## Decisions so far` heading.
