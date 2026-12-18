@@ -29,6 +29,10 @@ describe('parseNotes', () => {
     const version = parseNotes('### 🚀 Features', '💣 Breaking Changes', '🐛 Bug Fixes')
     expect(version).toEqual('patch')
   })
+  it('should not match a heading that only starts with the category title', () => {
+    const version = parseNotes('### Fixes', 'Fix', 'Fix')
+    expect(version).toEqual('patch')
+  })
   it('should return minor', () => {
     const version = parseNotes(
       `

@@ -8,8 +8,8 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Read an issue**: `gh issue view <number> --json number,title,body,labels,comments`.
 - **List issues**: `gh issue list --state open --limit 1000 --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'` with appropriate `--label` and `--state` filters.
   `gh issue list` defaults to 30 results and returns at most the `--limit` value (1,000 here); when more than 1,000 issues may match, use a paginated
-  `gh api --paginate 'repos/{owner}/{repo}/issues?state=<state>&labels=<comma-separated-labels>&per_page=100' --jq '.[] | select(.pull_request | not)'` query,
-  carrying any `--state` and `--label` filters into the REST `state` and `labels` parameters (`/issues` includes pull requests, so filter them out).
+  `gh api --paginate "repos/{owner}/{repo}/issues?state=<state>&labels=$(jq -rn --arg labels '<comma-separated-labels>' '$labels | split(",") | map(@uri) | join(",")')&per_page=100" --jq '.[] | select(.pull_request | not)'` query,
+  carrying any `--state` and `--label` filters into the REST `state` and `labels` parameters, percent-encoding each label name with `@uri` so characters like `#` become `%23` while commas still separate labels (`/issues` includes pull requests, so filter them out).
   That fallback returns raw REST issue objects where `comments` is only a count; for discussion bodies use `gh api --paginate repos/{owner}/{repo}/issues/<number>/comments --jq '.[].body'`.
   `gh issue list --json comments` also returns at most 100 comments per issue and omits the total count, so use the same comments endpoint when the full discussion is needed.
 - **Make an issue a sub-issue of a parent**: `gh issue create --parent <parent> ...`, or `gh issue edit <parent> --add-sub-issue <child>` afterwards (`gh` 2.94+). Older `gh`: `gh api --method POST repos/<owner>/<repo>/issues/<parent>/sub_issues -F sub_issue_id=<child-db-id>` (database id, as in **Blocking** below). Without sub-issues, put `Part of #<parent>` at the top of the child body.
@@ -53,13 +53,12 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Map**: a single issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body. `gh issue create --label wayfinder:map`.
 - **Child ticket**: an issue linked to the map as a GitHub sub-issue (see **Make an issue a sub-issue of a parent**). Where sub-issues aren't enabled, add the child to a task list in the map body and put `Part of #<map>` at the top of the child body. Labels: `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once claimed, the ticket is assigned to the driving dev.
 - **Blocking**: see **Blocking** under Conventions.
-- **Frontier query**: list the map's open sub-issues with no assignee and no open blocker, in map order; the first wins.
-  This query filters native open blockers; the loop then checks any fallback `Blocked by: #<n>` line in a candidate's body and emits it only when every referenced issue is closed:
+- **Frontier query**: list the map's open sub-issues with no assignee and no open blocker, in map order. Try candidates in order, winning each one through the **Claim** protocol below before starting work. This query filters native open blockers; the loop then checks any fallback `Blocked by: #<n>` line in a candidate's body and emits it only when every referenced issue is closed:
 
   ```bash
   set -o pipefail
   gh api --paginate repos/{owner}/{repo}/issues/<map>/sub_issues \
-    --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and ((.issue_dependencies_summary.blocked_by // 0) == 0)) | [.number, .html_url, .title, ((.body // "") | split("\n") | map(select(test("(?i)^\\s*Blocked by:"))) | first // "")] | @tsv' |
+    --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and ((.issue_dependencies_summary.blocked_by // 0) == 0)) | [.number, .html_url, .title, ((.body // "") | split("\n") | map(select(test("(?i)^\\s*Blocked by:"))) | join(" "))] | @tsv' |
   while IFS=$'\t' read -r number url title blockedLine; do
     blocked=0
     for ref in $(printf '%s\n' "$blockedLine" | grep -o '#[0-9]\+' || true); do
@@ -78,5 +77,9 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
   ```
 
   Without sub-issues, read the children from the map's task list instead, and drop any with an assignee or an open issue in its `Blocked by` line.
-- **Claim**: `gh issue edit <child-url> --add-assignee @me`, the session's first write.
+- **Claim**: Post a claim marker containing a unique session ID (generate once per session, e.g. `uuidgen`) before any other write:
+  `gh issue comment <child-url> --body "Claimed by session <session-id>"`.
+  Re-read the ticket's claim comments and proceed only if this session's marker is the earliest claim for that candidate;
+  otherwise do not assign or start work and move to the next frontier candidate.
+  Once confirmed, assign yourself with `gh issue edit <child-url> --add-assignee @me`. The claim marker is the session's first write.
 - **Resolve**: `gh issue comment <child-url> --body "<answer>"`, then `gh issue close <child-url>`, then add a context pointer (gist + link) under the map's `## Decisions so far` heading.
