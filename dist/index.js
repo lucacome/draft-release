@@ -53402,9 +53402,10 @@ async function getCategories(inputs) {
     // will still appear in the release notes. Implementing this requires filtering entries
     // returned by the GitHub generateReleaseNotes API call in generateReleaseNotes().
     return doc.changelog.categories.map((category) => {
+        const title = category?.title;
         return {
-            title: category.title,
-            labels: category.labels,
+            title: typeof title === 'string' ? title.trim() : '',
+            labels: category?.labels ?? [],
         };
     });
 }
@@ -53589,7 +53590,7 @@ function rebuildMarkdown(originalBody, processedSections, categories) {
 /**
  * Determines the type of release update based on version headings in the provided release notes.
  *
- * The function searches the markdown content for headings formatted as "### {minor}" and "### {major}".
+ * The function searches the markdown content for exact headings formatted as "### {minor}" and "### {major}".
  * If a heading for the specified minor version is found, it initially categorizes the release as "minor".
  * If a heading for the specified major version is also present, it overrides the minor designation to "major".
  * In the absence of either heading, the release is classified as a "patch".
@@ -53600,11 +53601,16 @@ function rebuildMarkdown(originalBody, processedSections, categories) {
  * @returns A string indicating the release type: "patch", "minor", or "major".
  */
 function parseNotes(notes, major, minor) {
+    const headings = notes.split(/\r?\n/).map((line) => line.trim());
+    const hasHeading = (title) => {
+        const normalizedTitle = title.trim();
+        return normalizedTitle !== '' && headings.includes(`### ${normalizedTitle}`);
+    };
     let notesType = 'patch';
-    if (minor && notes.includes(`### ${minor}`)) {
+    if (hasHeading(minor)) {
         notesType = 'minor';
     }
-    if (major && notes.includes(`### ${major}`)) {
+    if (hasHeading(major)) {
         notesType = 'major';
     }
     return notesType;

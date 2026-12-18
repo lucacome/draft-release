@@ -22,6 +22,8 @@ __fixtures__/     # ESM-compatible mock modules for tests
 dist/             # Compiled Rollup bundle (committed, do not edit manually)
 lib/              # tsc output from manual type-checks (gitignored, not used at runtime)
 .github/          # Workflows, release category config, jactionlint config
+docs/agents/      # Agent skill configuration (issue tracker, domain docs)
+GLOSSARY.md       # Domain glossary
 action.yml        # GitHub Action definition
 rollup.config.ts  # Bundler config (ES module output, sourcemap)
 eslint.config.mjs # ESLint flat config
@@ -386,3 +388,15 @@ const {myFunction} = await import('../src/myModule.js')
 - ESLint is configured with `--max-warnings=0` — all lint warnings are treated as errors.
 - `camelcase` lint rule is disabled to allow snake_case from GitHub API responses.
 - There are no `.cursor/rules/`, `.cursorrules`, or `.github/copilot-instructions.md` files.
+
+---
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues (`lucacome/draft-release`) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context. See `docs/agents/domain.md`.

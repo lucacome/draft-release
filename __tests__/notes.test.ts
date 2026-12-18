@@ -29,6 +29,14 @@ describe('parseNotes', () => {
     const version = parseNotes('### 🚀 Features', '💣 Breaking Changes', '🐛 Bug Fixes')
     expect(version).toEqual('patch')
   })
+  it('should not match a heading that only starts with the category title', () => {
+    const version = parseNotes('### Fixes', 'Fix', 'Fix')
+    expect(version).toEqual('patch')
+  })
+  it('should ignore trailing whitespace in titles and headings', () => {
+    expect(parseNotes('### 🐛 Bug Fixes   ', '💣 Breaking Changes', '🐛 Bug Fixes  ')).toEqual('minor')
+    expect(parseNotes('### 💣 Breaking Changes\t', '💣 Breaking Changes ', '')).toEqual('major')
+  })
   it('should return minor', () => {
     const version = parseNotes(
       `
