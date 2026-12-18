@@ -87,7 +87,7 @@ jobs:
           persist-credentials: false
 
       - name: Lint Actions
-        uses: jdx/jactionlint@v2.7.2
+        uses: jdx/arbitre@v3.1.0
         with:
           advanced-security: true
 
