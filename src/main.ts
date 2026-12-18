@@ -8,6 +8,15 @@ import type {ReleaseNotes} from './notes.js'
 import {getContext, getInputs} from './context.js'
 import type {Inputs} from './context.js'
 
+async function getBranchHeadSha(
+  client: ReturnType<typeof github.getOctokit>,
+  repo: typeof github.context.repo,
+  branch: string,
+): Promise<string> {
+  const ref = await client.rest.git.getRef({...repo, ref: `heads/${branch}`})
+  return ref.data.object.sha
+}
+
 /**
  * Runs the draft-release action: resolves inputs and context, generates release notes (regenerating against the
  * computed tag when it already exists on branch runs), computes the next version for branch runs, publishes the
@@ -54,9 +63,11 @@ export async function run(): Promise<void> {
 
     let notes: ReleaseNotes
     let target: ReleaseTarget
+    let notesAreForExistingTag = false
     if (!releaseData.isTag) {
       // Branch run: the notes determine the version bump before the next tag exists.
       // Use a fresh placeholder tag so an existing tag named "next" can never become the target.
+      const initialBranchSha = await getBranchHeadSha(client, context.repo, releaseData.branch)
       notes = await generateReleaseNotes(client, inputs, {
         tagName: `next-placeholder-${randomUUID()}`,
         latestRelease: releaseData.latestRelease,
@@ -94,6 +105,16 @@ export async function run(): Promise<void> {
           isTag: true,
         })
         releaseData.nextRelease = notes.nextVersion
+        notesAreForExistingTag = true
+      } else if ((await getBranchHeadSha(client, context.repo, releaseData.branch)) !== initialBranchSha) {
+        // The branch advanced since the probe: refresh notes against the current branch and computed tag.
+        notes = await generateReleaseNotes(client, inputs, {
+          tagName: releaseData.nextRelease,
+          latestRelease: releaseData.latestRelease,
+          targetCommitish: releaseData.branch,
+          isTag: true,
+        })
+        releaseData.nextRelease = notes.nextVersion
       }
     } else {
       target = resolveReleaseTarget(releaseData, context.sha)
@@ -105,17 +126,45 @@ export async function run(): Promise<void> {
       })
       releaseData.nextRelease = notes.nextVersion
     }
-    core.setOutput('version', notes.nextVersion)
-    core.setOutput('release-notes', notes.body.trim())
-    core.setOutput('release-sections', JSON.stringify(notes.sections))
-    if (notes.header !== undefined) {
-      core.setOutput('release-header', notes.header.trim())
+    const setNotesOutputs = (): void => {
+      core.setOutput('version', notes.nextVersion)
+      core.setOutput('release-notes', notes.body.trim())
+      core.setOutput('release-sections', JSON.stringify(notes.sections))
+      if (notes.header !== undefined) {
+        core.setOutput('release-header', notes.header.trim())
+      }
+      if (notes.footer !== undefined) {
+        core.setOutput('release-footer', notes.footer.trim())
+      }
     }
-    if (notes.footer !== undefined) {
-      core.setOutput('release-footer', notes.footer.trim())
-    }
+    setNotesOutputs()
 
     const {releaseId, releaseUrl} = await createOrUpdateRelease(client, inputs, releaseData, notes, target)
+    if (!releaseData.isTag && !inputs.dryRun && !notesAreForExistingTag) {
+      // A tag created during publication can invalidate the placeholder branch notes; reconcile after writing.
+      const publishedTagRefs = await client.rest.git.listMatchingRefs({
+        ...context.repo,
+        ref: `tags/${releaseData.nextRelease}`,
+      })
+      if (publishedTagRefs.data.some((ref) => ref.ref === `refs/tags/${releaseData.nextRelease}`)) {
+        const tagNotes = await generateReleaseNotes(client, inputs, {
+          tagName: releaseData.nextRelease,
+          latestRelease: releaseData.latestRelease,
+          targetCommitish: releaseData.branch,
+          isTag: true,
+        })
+        if (releaseId !== '') {
+          await client.rest.repos.updateRelease({
+            ...context.repo,
+            release_id: Number(releaseId),
+            body: tagNotes.body,
+          })
+        }
+        notes = tagNotes
+        releaseData.nextRelease = notes.nextVersion
+        setNotesOutputs()
+      }
+    }
     core.setOutput('release-id', releaseId)
     core.setOutput('release-url', releaseUrl)
   } catch (error) {

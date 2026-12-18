@@ -78,6 +78,7 @@ describe('run', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     jest.mocked(getContext).mockResolvedValue(githubfix.context as any)
     jest.mocked(githubfix.listMatchingRefs).mockResolvedValue({data: []})
+    jest.mocked(githubfix.getRef).mockResolvedValue({data: {object: {sha: 'abc123'}}})
     jest.mocked(getRelease).mockResolvedValue(makeReleaseData())
     jest.mocked(generateReleaseNotes).mockResolvedValue(makeNotes())
     jest.mocked(resolveReleaseTarget).mockReturnValue({releaseToUpdate: undefined, targetCommitish: 'main'})
@@ -356,6 +357,74 @@ describe('run', () => {
       releaseToUpdate: draft,
       targetCommitish: 'main',
     })
+  })
+
+  it('should refresh notes when the branch advances before publishing', async () => {
+    const inputs = makeInputs()
+    const firstNotes = makeNotes()
+    const refreshedNotes = makeNotes({body: 'refreshed body'})
+    jest
+      .mocked(githubfix.getRef)
+      .mockResolvedValueOnce({data: {object: {sha: 'abc123'}}})
+      .mockResolvedValueOnce({data: {object: {sha: 'def456'}}})
+    jest.mocked(generateReleaseNotes).mockResolvedValueOnce(firstNotes).mockResolvedValueOnce(refreshedNotes)
+
+    await run()
+
+    expect(githubfix.getRef).toHaveBeenCalledTimes(2)
+    expect(generateReleaseNotes).toHaveBeenCalledTimes(2)
+    expect(generateReleaseNotes).toHaveBeenNthCalledWith(2, expect.anything(), inputs, {
+      tagName: 'v1.1.0',
+      latestRelease: 'v1.0.0',
+      targetCommitish: 'main',
+      isTag: true,
+    })
+    expect(core.setOutput).toHaveBeenCalledWith('release-notes', 'refreshed body')
+    expect(createOrUpdateRelease).toHaveBeenCalledWith(
+      expect.anything(),
+      inputs,
+      expect.objectContaining({nextRelease: 'v1.1.0'}),
+      refreshedNotes,
+      {releaseToUpdate: undefined, targetCommitish: 'main'},
+    )
+  })
+
+  it('should reconcile the release body if the computed tag appears during publication', async () => {
+    const inputs = makeInputs()
+    const firstNotes = makeNotes()
+    const tagNotes = makeNotes({body: 'tag reconciled body', header: undefined, footer: undefined})
+    const updateRelease = jest.fn().mockResolvedValue({data: {id: 2, html_url: 'https://example.test/release'}})
+
+    const client = {
+      rest: {
+        git: {getRef: githubfix.getRef, listMatchingRefs: githubfix.listMatchingRefs},
+        repos: {updateRelease},
+      },
+    } as unknown as ReturnType<typeof githubfix.getOctokit>
+    jest.mocked(githubfix.getOctokit).mockReturnValueOnce(client)
+    jest
+      .mocked(githubfix.listMatchingRefs)
+      .mockResolvedValueOnce({data: []})
+      .mockResolvedValueOnce({data: []})
+      .mockResolvedValueOnce({data: [{ref: 'refs/tags/v1.1.0'}]})
+    jest.mocked(generateReleaseNotes).mockResolvedValueOnce(firstNotes).mockResolvedValueOnce(tagNotes)
+
+    await run()
+
+    expect(generateReleaseNotes).toHaveBeenNthCalledWith(2, expect.anything(), inputs, {
+      tagName: 'v1.1.0',
+      latestRelease: 'v1.0.0',
+      targetCommitish: 'main',
+      isTag: true,
+    })
+    expect(updateRelease).toHaveBeenCalledWith({
+      owner: 'monalisa',
+      repo: 'helloworld',
+      release_id: 2,
+      body: 'tag reconciled body',
+    })
+    expect(core.setOutput).toHaveBeenCalledWith('release-notes', 'tag reconciled body')
+    expect(core.setOutput).toHaveBeenCalledWith('release-sections', JSON.stringify(tagNotes.sections))
   })
 
   it('should regenerate notes if the computed tag appears on revalidation', async () => {

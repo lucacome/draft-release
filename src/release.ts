@@ -112,8 +112,10 @@ export async function getRelease(client: ReturnType<typeof github.getOctokit>, i
     if (releaseInCurrent === undefined) {
       core.debug(`No release found for branch ${releaseResponse.branch}`)
 
-      // find latest release that is not a draft and is not the tag being released
-      const latestNonDraft = releases.find((release) => !release.draft && release.tag_name !== releaseResponse.nextRelease)
+      // On tag reruns, use the nearest older release after the current tag in the newest-first list.
+      const currentTagIndex = isTag ? releases.findIndex((release) => release.tag_name === releaseResponse.nextRelease) : -1
+      const previousReleases = currentTagIndex === -1 ? releases : releases.slice(currentTagIndex + 1)
+      const latestNonDraft = previousReleases.find((release) => !release.draft && release.tag_name !== releaseResponse.nextRelease)
       if (latestNonDraft === undefined) {
         return releaseResponse
       }

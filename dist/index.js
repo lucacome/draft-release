@@ -47376,8 +47376,10 @@ async function getRelease(client, inputs) {
             : releases.find((release) => !release.draft && release.target_commitish === releaseResponse.branch);
         if (releaseInCurrent === undefined) {
             debug(`No release found for branch ${releaseResponse.branch}`);
-            // find latest release that is not a draft and is not the tag being released
-            const latestNonDraft = releases.find((release) => !release.draft && release.tag_name !== releaseResponse.nextRelease);
+            // On tag reruns, use the nearest older release after the current tag in the newest-first list.
+            const currentTagIndex = isTag ? releases.findIndex((release) => release.tag_name === releaseResponse.nextRelease) : -1;
+            const previousReleases = currentTagIndex === -1 ? releases : releases.slice(currentTagIndex + 1);
+            const latestNonDraft = previousReleases.find((release) => !release.draft && release.tag_name !== releaseResponse.nextRelease);
             if (latestNonDraft === undefined) {
                 return releaseResponse;
             }
@@ -54010,17 +54012,17 @@ function isEarlierVersion(initialVersion, currentInitialVersion) {
         if (semverExports.valid(initialVersion) && semverExports.valid(currentInitialVersion)) {
             return semverExports.lt(initialVersion, currentInitialVersion);
         }
-        // For non-semver versions, try to extract numbers for comparison
+        // For non-semver versions, compare the full numeric sequence lexicographically
         const initNumbers = initialVersion.match(/\d+/g) || [];
         const groupInitNumbers = currentInitialVersion.match(/\d+/g) || [];
-        // Simple heuristic: compare the first number in each
         if (initNumbers.length > 0 && groupInitNumbers.length > 0) {
-            const firstInitNumber = initNumbers[0];
-            const firstGroupNumber = groupInitNumbers[0];
-            if (firstInitNumber && firstGroupNumber) {
-                const parsedInit = parseInt(firstInitNumber);
-                const parsedGroup = parseInt(firstGroupNumber);
-                return parsedInit < parsedGroup;
+            const length = Math.max(initNumbers.length, groupInitNumbers.length);
+            for (let i = 0; i < length; i++) {
+                const parsedInit = parseInt(initNumbers[i] ?? '0', 10);
+                const parsedGroup = parseInt(groupInitNumbers[i] ?? '0', 10);
+                if (parsedInit !== parsedGroup) {
+                    return parsedInit < parsedGroup;
+                }
             }
         }
         return false;
@@ -54163,6 +54165,10 @@ async function generateReleaseNotes(client, inputs, request) {
     return { body, sections, header, footer, nextVersion };
 }
 
+async function getBranchHeadSha(client, repo, branch) {
+    const ref = await client.rest.git.getRef({ ...repo, ref: `heads/${branch}` });
+    return ref.data.object.sha;
+}
 /**
  * Runs the draft-release action: resolves inputs and context, generates release notes (regenerating against the
  * computed tag when it already exists on branch runs), computes the next version for branch runs, publishes the
@@ -54205,9 +54211,11 @@ async function run() {
         });
         let notes;
         let target;
+        let notesAreForExistingTag = false;
         if (!releaseData.isTag) {
             // Branch run: the notes determine the version bump before the next tag exists.
             // Use a fresh placeholder tag so an existing tag named "next" can never become the target.
+            const initialBranchSha = await getBranchHeadSha(client, context.repo, releaseData.branch);
             notes = await generateReleaseNotes(client, inputs, {
                 tagName: `next-placeholder-${randomUUID()}`,
                 latestRelease: releaseData.latestRelease,
@@ -54243,6 +54251,17 @@ async function run() {
                     isTag: true,
                 });
                 releaseData.nextRelease = notes.nextVersion;
+                notesAreForExistingTag = true;
+            }
+            else if ((await getBranchHeadSha(client, context.repo, releaseData.branch)) !== initialBranchSha) {
+                // The branch advanced since the probe: refresh notes against the current branch and computed tag.
+                notes = await generateReleaseNotes(client, inputs, {
+                    tagName: releaseData.nextRelease,
+                    latestRelease: releaseData.latestRelease,
+                    targetCommitish: releaseData.branch,
+                    isTag: true,
+                });
+                releaseData.nextRelease = notes.nextVersion;
             }
         }
         else {
@@ -54255,16 +54274,44 @@ async function run() {
             });
             releaseData.nextRelease = notes.nextVersion;
         }
-        setOutput('version', notes.nextVersion);
-        setOutput('release-notes', notes.body.trim());
-        setOutput('release-sections', JSON.stringify(notes.sections));
-        if (notes.header !== undefined) {
-            setOutput('release-header', notes.header.trim());
-        }
-        if (notes.footer !== undefined) {
-            setOutput('release-footer', notes.footer.trim());
-        }
+        const setNotesOutputs = () => {
+            setOutput('version', notes.nextVersion);
+            setOutput('release-notes', notes.body.trim());
+            setOutput('release-sections', JSON.stringify(notes.sections));
+            if (notes.header !== undefined) {
+                setOutput('release-header', notes.header.trim());
+            }
+            if (notes.footer !== undefined) {
+                setOutput('release-footer', notes.footer.trim());
+            }
+        };
+        setNotesOutputs();
         const { releaseId, releaseUrl } = await createOrUpdateRelease(client, inputs, releaseData, notes, target);
+        if (!releaseData.isTag && !inputs.dryRun && !notesAreForExistingTag) {
+            // A tag created during publication can invalidate the placeholder branch notes; reconcile after writing.
+            const publishedTagRefs = await client.rest.git.listMatchingRefs({
+                ...context.repo,
+                ref: `tags/${releaseData.nextRelease}`,
+            });
+            if (publishedTagRefs.data.some((ref) => ref.ref === `refs/tags/${releaseData.nextRelease}`)) {
+                const tagNotes = await generateReleaseNotes(client, inputs, {
+                    tagName: releaseData.nextRelease,
+                    latestRelease: releaseData.latestRelease,
+                    targetCommitish: releaseData.branch,
+                    isTag: true,
+                });
+                if (releaseId !== '') {
+                    await client.rest.repos.updateRelease({
+                        ...context.repo,
+                        release_id: Number(releaseId),
+                        body: tagNotes.body,
+                    });
+                }
+                notes = tagNotes;
+                releaseData.nextRelease = notes.nextVersion;
+                setNotesOutputs();
+            }
+        }
         setOutput('release-id', releaseId);
         setOutput('release-url', releaseUrl);
     }

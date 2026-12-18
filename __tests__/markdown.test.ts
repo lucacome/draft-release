@@ -140,6 +140,23 @@ describe('groupDependencyUpdates', () => {
     })
   })
 
+  it('tracks the earliest non-semver initial version numerically', async () => {
+    const sections = {
+      dependencies: [
+        '* Bump foo from 1.2 to 1.3 by @dependabot in https://github.com/lucacome/draft-release/pull/344',
+        '* Bump foo from 1.1 to 1.3 by @dependabot in https://github.com/lucacome/draft-release/pull/345',
+      ],
+    }
+
+    const result = groupDependencyUpdates(sections)
+
+    expect(result).toEqual({
+      dependencies: [
+        '* Bump foo from 1.1 to 1.3 by @dependabot in https://github.com/lucacome/draft-release/pull/344, https://github.com/lucacome/draft-release/pull/345',
+      ],
+    })
+  })
+
   it('groups mixed dependency updates with the same name', async () => {
     const sections = {
       dependencies: [

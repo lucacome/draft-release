@@ -596,20 +596,18 @@ function isEarlierVersion(initialVersion: string, currentInitialVersion: string)
       return semver.lt(initialVersion, currentInitialVersion)
     }
 
-    // For non-semver versions, try to extract numbers for comparison
+    // For non-semver versions, compare the full numeric sequence lexicographically
     const initNumbers = initialVersion.match(/\d+/g) || []
     const groupInitNumbers = currentInitialVersion.match(/\d+/g) || []
 
-    // Simple heuristic: compare the first number in each
     if (initNumbers.length > 0 && groupInitNumbers.length > 0) {
-      const firstInitNumber = initNumbers[0]
-      const firstGroupNumber = groupInitNumbers[0]
-
-      if (firstInitNumber && firstGroupNumber) {
-        const parsedInit = parseInt(firstInitNumber)
-        const parsedGroup = parseInt(firstGroupNumber)
-
-        return parsedInit < parsedGroup
+      const length = Math.max(initNumbers.length, groupInitNumbers.length)
+      for (let i = 0; i < length; i++) {
+        const parsedInit = parseInt(initNumbers[i] ?? '0', 10)
+        const parsedGroup = parseInt(groupInitNumbers[i] ?? '0', 10)
+        if (parsedInit !== parsedGroup) {
+          return parsedInit < parsedGroup
+        }
       }
     }
 
