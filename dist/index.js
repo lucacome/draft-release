@@ -1,3 +1,5 @@
+import * as crypto from 'crypto';
+import crypto__default, { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import fs__default, { existsSync, readFileSync, promises } from 'fs';
 import * as os from 'os';
@@ -31,8 +33,6 @@ import require$$5$2 from 'node:async_hooks';
 import require$$1$4 from 'node:console';
 import require$$1$5 from 'node:dns';
 import require$$5$3, { StringDecoder } from 'string_decoder';
-import * as crypto from 'crypto';
-import crypto__default from 'crypto';
 import * as path from 'path';
 import path__default from 'path';
 import * as child from 'child_process';
@@ -50595,6 +50595,170 @@ async function getContext(source) {
     return cachedGitContext;
 }
 
+/**
+ * Selects the existing release that the current run should update, if any.
+ *
+ * Tag runs prefer a same-tag draft, then a same-tag published release. Branch runs match the target tag on the
+ * branch first, then fall back to the most recent draft on that branch.
+ *
+ * @param selection - Release selection fields: sorted releases, next release, tag flag, and branch name
+ * @returns The release to update, or `undefined` when a new release should be created
+ */
+function selectReleaseToUpdate({ releases, nextRelease, isTag, branch }) {
+    if (isTag) {
+        const sameTagDraft = releases.find((release) => release.draft && release.tag_name === nextRelease);
+        const sameTagPublished = releases.find((release) => !release.draft && release.tag_name === nextRelease);
+        return sameTagDraft ?? sameTagPublished;
+    }
+    return (releases.find((release) => release.draft && release.tag_name === nextRelease && release.target_commitish === branch) ??
+        releases.find((release) => release.draft && release.target_commitish === branch));
+}
+/**
+ * Resolves the release to update and the target commitish for the current run.
+ *
+ * Tag runs use the matched release's target commitish (falling back to the current commit); branch runs target
+ * the branch itself.
+ *
+ * @param selection - Release selection fields: sorted releases, next release, tag flag, and branch name
+ * @param contextSha - Commit SHA used as the tag-run target when no release matches
+ * @returns The release to update (if any) and the target commitish
+ */
+function resolveReleaseTarget(selection, contextSha) {
+    const releaseToUpdate = selectReleaseToUpdate(selection);
+    const targetCommitish = selection.isTag ? (releaseToUpdate?.target_commitish ?? contextSha) : selection.branch;
+    return { releaseToUpdate, targetCommitish };
+}
+/**
+ * Fetches releases and determines the latest version and next release target for the current context.
+ *
+ * @param client - Octokit client used to list releases
+ * @param inputs - Parsed action inputs
+ * @returns Release metadata for the run: latest version, releases, branch/tag state, and next release
+ */
+async function getRelease(client, inputs) {
+    const releaseResponse = {
+        latestRelease: 'v0.0.0',
+        releases: [],
+        branch: '',
+        isTag: false,
+        nextRelease: '',
+    };
+    const context = await getContext(inputs.context);
+    try {
+        // get all releases
+        const releases = await client.paginate(client.rest.repos.listReleases, {
+            ...context.repo,
+            per_page: 100,
+        });
+        releases.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+        releaseResponse.releases = releases;
+        const isTag = context.ref.startsWith('refs/tags/');
+        releaseResponse.branch = isTag ? 'tag' : context.ref.replace('refs/heads/', '');
+        releaseResponse.isTag = isTag;
+        debug(`Current branch: ${releaseResponse.branch}`);
+        releaseResponse.nextRelease = isTag ? context.ref.replace('refs/tags/', '') : '';
+        if (releases.length === 0) {
+            debug(`No releases found`);
+            return releaseResponse;
+        }
+        const releaseInCurrent = isTag
+            ? undefined
+            : releases.find((release) => !release.draft && release.target_commitish === releaseResponse.branch);
+        if (releaseInCurrent === undefined) {
+            debug(`No release found for branch ${releaseResponse.branch}`);
+            const currentTag = releaseResponse.nextRelease;
+            const currentSemver = isTag ? semverExports.valid(currentTag) : null;
+            // For semver tag reruns, search the full list for a lower semver release before applying the date cutoff.
+            let latestNonDraft = currentSemver !== null
+                ? releases.find((release) => {
+                    if (release.draft || release.tag_name === currentTag)
+                        return false;
+                    const tagSemver = semverExports.valid(release.tag_name);
+                    return tagSemver !== null && semverExports.lt(tagSemver, currentSemver);
+                })
+                : undefined;
+            if (latestNonDraft === undefined) {
+                // Apply the date cutoff for non-semver tags, excluding the current tag and newer semver versions.
+                const currentTagIndex = isTag ? releases.findIndex((release) => release.tag_name === currentTag) : -1;
+                const previousReleases = currentTagIndex === -1 ? releases : releases.slice(currentTagIndex + 1);
+                latestNonDraft = previousReleases.find((release) => {
+                    if (release.draft || release.tag_name === currentTag)
+                        return false;
+                    if (currentSemver === null)
+                        return true;
+                    const tagSemver = semverExports.valid(release.tag_name);
+                    return tagSemver === null || semverExports.lt(tagSemver, currentSemver);
+                });
+            }
+            if (latestNonDraft === undefined) {
+                return releaseResponse;
+            }
+            releaseResponse.latestRelease = latestNonDraft.tag_name;
+        }
+        else {
+            releaseResponse.latestRelease = releaseInCurrent.tag_name;
+        }
+    }
+    catch (error$1) {
+        error(`Error getting releases: ${error$1}`);
+        throw error$1;
+    }
+    return releaseResponse;
+}
+/**
+ * Creates or updates the release for the computed next version using precomputed release notes.
+ *
+ * @param client - Octokit client used to create or update the release
+ * @param inputs - Parsed action inputs, including publish and dry-run flags
+ * @param releaseData - Release metadata including the computed next version
+ * @param notes - Precomputed release notes to write to the release
+ * @param releaseTarget - Resolved release to update (if any) and target commitish
+ * @returns Release id and HTML URL (empty strings when dry-run skips the API calls)
+ */
+async function createOrUpdateRelease(client, inputs, releaseData, notes, releaseTarget) {
+    const context = await getContext(inputs.context);
+    const nextRelease = releaseData.nextRelease;
+    const isTagRun = releaseData.isTag;
+    const { releaseToUpdate, targetCommitish } = releaseTarget;
+    const draft = isTagRun ? (releaseToUpdate?.draft === false ? false : !inputs.publish) : true;
+    debug(`targetCommitish: ${targetCommitish}`);
+    let response;
+    if (!inputs.dryRun) {
+        const releaseParams = {
+            ...context.repo,
+            tag_name: nextRelease,
+            name: nextRelease,
+            target_commitish: targetCommitish,
+            body: notes.body,
+            draft: draft,
+        };
+        response = await (releaseToUpdate === undefined
+            ? client.rest.repos.createRelease({
+                ...releaseParams,
+            })
+            : client.rest.repos.updateRelease({
+                ...releaseParams,
+                release_id: releaseToUpdate.id,
+            }));
+    }
+    const separator = '----------------------------------';
+    startGroup(`${releaseToUpdate === undefined ? 'Create' : 'Update'} release for ${nextRelease}`);
+    info(separator);
+    info(`latestRelease: ${releaseData.latestRelease}`);
+    info(separator);
+    info(`releaseNotes: ${notes.body}`);
+    info(separator);
+    info(`releaseURL: ${response?.data?.html_url}`);
+    info(separator);
+    debug(`releaseToUpdate: ${JSON.stringify(releaseToUpdate, null, 2)}`);
+    debug(`${releaseToUpdate === undefined ? 'create' : 'update'}Release: ${JSON.stringify(response?.data, null, 2)}`);
+    endGroup();
+    return {
+        releaseId: response?.data?.id !== undefined ? String(response.data.id) : '',
+        releaseUrl: response?.data?.html_url?.trim() ?? '',
+    };
+}
+
 /*! js-yaml 5.6.0 https://github.com/nodeca/js-yaml @license MIT */
 //#region src/tag.ts
 /**
@@ -53410,95 +53574,19 @@ async function getCategories(inputs) {
     });
 }
 
-const conventionalPrefixRegex = /^\* (fix|feat|chore|docs|style|refactor|perf|test|build|ci|revert)(\([^)]+\))?:\s+/i;
-/**
- * Generates and formats release notes for a GitHub repository.
- *
- * This function fetches release notes via GitHub's REST API between specified release tags, processes the resulting markdown
- * by splitting it into categorized sections, and optionally groups dependency updates. It also collapses sections with an
- * item count exceeding the specified threshold and applies header and footer templates populated with dynamic release data.
- * Finally, it sets outputs for the header, footer, and parsed sections before returning the complete markdown.
- *
- * @returns The fully formatted release notes in markdown format.
- */
-async function generateReleaseNotes(client, inputs, releaseData) {
-    const context = await getContext(inputs.context);
-    const latestRelease = releaseData.latestRelease;
-    const nextRelease = releaseData.nextRelease;
-    const configPath = inputs.configPath;
-    let body = '';
-    let sections = {};
-    try {
-        const notes = await client.rest.repos.generateReleaseNotes({
-            ...context.repo,
-            tag_name: nextRelease,
-            previous_tag_name: semverExports.valid(latestRelease) && semverExports.gt(latestRelease, '0.0.0') ? latestRelease : '',
-            target_commitish: releaseData.branch,
-            configuration_file_path: configPath,
-        });
-        body = notes.data.body;
-        // get all the variables from inputs.variables
-        // Split only on the first '=' so values containing '=' (e.g. URLs) are preserved.
-        const variables = inputs.variables.reduce((acc, variable) => {
-            const eqIdx = variable.indexOf('=');
-            if (eqIdx === -1)
-                return acc;
-            acc[variable.slice(0, eqIdx)] = variable.slice(eqIdx + 1);
-            return acc;
-        }, {});
-        // variables to replace in header and footer
-        const data = {
-            version: nextRelease,
-            'version-number': nextRelease.replace('v', ''),
-            'previous-version': latestRelease,
-            'previous-version-number': latestRelease.replace('v', ''),
-            ...variables,
-        };
-        const categories = await getCategories(inputs);
-        sections = splitMarkdownSections(body, categories);
-        if (inputs.removeConventionalPrefixes) {
-            sections = removeConventionalPrefixes(sections);
-            await group('Removing conventional commit prefixes', async () => {
-                debug(JSON.stringify(sections, null, 2));
-            });
-        }
-        if (inputs.groupDependencies) {
-            sections = groupDependencyUpdates(sections);
-            await group('Grouping dependency updates', async () => {
-                debug(JSON.stringify(sections, null, 2));
-            });
-        }
-        if (inputs.collapseAfter > 0) {
-            sections = collapseSections(sections, inputs.collapseAfter);
-            await group('Collapsing sections', async () => {
-                debug(JSON.stringify(sections, null, 2));
-            });
-        }
-        body = rebuildMarkdown(body, sections, categories);
-        // Apply header and footer templates
-        if (inputs.header) {
-            const template = Handlebars.compile(inputs.header);
-            const header = template(data);
-            body = `${header}\n\n${body}`;
-            setOutput('release-header', header.trim());
-        }
-        if (inputs.footer) {
-            const template = Handlebars.compile(inputs.footer);
-            const footer = template(data);
-            body = `${body}\n\n${footer}`;
-            setOutput('release-footer', footer.trim());
-        }
-        setOutput('release-sections', JSON.stringify(sections));
+const conventionalTypes = 'fix|feat|chore|docs|style|refactor|perf|test|build|ci|revert';
+const conventionalPrefixRegex = new RegExp(`^\\* (${conventionalTypes})(\\([^)]+\\))?:\\s+`, 'i');
+function findCategoryForHeading(trimmedLine, categories) {
+    const sectionMatch = trimmedLine.match(/^###\s(.+)$/);
+    if (!sectionMatch) {
+        return undefined;
     }
-    catch (e) {
-        error(`Error while generating release notes: ${e}`);
-    }
-    return body;
+    return categories.find((category) => category.title === sectionMatch[1]);
 }
 /**
  * Rebuilds the markdown content with processed sections.
  *
- * This function takes the original release notes body and replaces only the
+ * This function takes the original release notes and replaces only the
  * categorized sections that we want to modify, leaving all other content untouched.
  *
  * @param originalBody - The original markdown content from GitHub
@@ -53532,45 +53620,39 @@ function rebuildMarkdown(originalBody, processedSections, categories) {
             inReplaceableSection = false;
             lastSectionIndex = result.length;
             // Now check if this is specifically a category section header (### Title)
-            const sectionMatch = trimmedLine.match(/^###\s(.+)$/);
-            if (sectionMatch) {
-                // Get the section title
-                const sectionTitle = sectionMatch[1];
-                // Find if this section matches any of our categories
-                const matchedCategory = categories.find((cat) => cat.title === sectionTitle);
-                if (matchedCategory) {
-                    // This is a section we want to replace
-                    inReplaceableSection = true;
-                    const currentSectionLabel = matchedCategory.labels[0];
-                    // Add the section header
-                    result.push(line);
-                    // Add the processed items for this section
-                    const sectionItems = processedSections[currentSectionLabel] || [];
-                    if (sectionItems.length > 0) {
-                        result.push(...sectionItems);
-                    }
-                    // Skip lines until we hit the next section or non-bullet item
-                    while (i + 1 < lines.length) {
-                        const nextLine = lines[i + 1];
-                        const nextTrimmed = nextLine.trim();
-                        if (nextTrimmed.startsWith('##')) {
-                            // This is the start of a new section
-                            break;
-                        }
-                        else if (nextTrimmed && !nextTrimmed.startsWith('* ')) {
-                            // This is non-bulleted content - add it to result and stop replacing
-                            inReplaceableSection = false;
-                            // Don't increment i so we'll process this line in the next loop iteration
-                            break;
-                        }
-                        i++; // Skip this bullet point line
-                    }
-                    // Add a blank line after this section
-                    if (result[result.length - 1] !== '') {
-                        result.push('');
-                    }
-                    continue;
+            const matchedCategory = findCategoryForHeading(trimmedLine, categories);
+            if (matchedCategory) {
+                // This is a section we want to replace
+                inReplaceableSection = true;
+                const currentSectionLabel = matchedCategory.labels[0];
+                // Add the section header
+                result.push(line);
+                // Add the processed items for this section
+                const sectionItems = processedSections[currentSectionLabel] || [];
+                if (sectionItems.length > 0) {
+                    result.push(...sectionItems);
                 }
+                // Skip lines until we hit the next section or non-bullet item
+                while (i + 1 < lines.length) {
+                    const nextLine = lines[i + 1];
+                    const nextTrimmed = nextLine.trim();
+                    if (nextTrimmed.startsWith('##')) {
+                        // This is the start of a new section
+                        break;
+                    }
+                    else if (nextTrimmed && !nextTrimmed.startsWith('* ')) {
+                        // This is non-bulleted content - add it to result and stop replacing
+                        inReplaceableSection = false;
+                        // Don't increment i so we'll process this line in the next loop iteration
+                        break;
+                    }
+                    i++; // Skip this bullet point line
+                }
+                // Add a blank line after this section
+                if (result[result.length - 1] !== '') {
+                    result.push('');
+                }
+                continue;
             }
             // This is a section header, but not one we want to modify
             result.push(line);
@@ -53588,48 +53670,20 @@ function rebuildMarkdown(originalBody, processedSections, categories) {
     return result.join('\n');
 }
 /**
- * Determines the type of release update based on version headings in the provided release notes.
- *
- * The function searches the markdown content for exact headings formatted as "### {minor}" and "### {major}".
- * If a heading for the specified minor version is found, it initially categorizes the release as "minor".
- * If a heading for the specified major version is also present, it overrides the minor designation to "major".
- * In the absence of either heading, the release is classified as a "patch".
- *
- * @param notes - The markdown content containing the release notes.
- * @param major - The major version header to look for (formatted without the "###" prefix).
- * @param minor - The minor version header to look for (formatted without the "###" prefix).
- * @returns A string indicating the release type: "patch", "minor", or "major".
- */
-function parseNotes(notes, major, minor) {
-    const headings = notes.split(/\r?\n/).map((line) => line.trim());
-    const hasHeading = (title) => {
-        const normalizedTitle = title.trim();
-        return normalizedTitle !== '' && headings.includes(`### ${normalizedTitle}`);
-    };
-    let notesType = 'patch';
-    if (hasHeading(minor)) {
-        notesType = 'minor';
-    }
-    if (hasHeading(major)) {
-        notesType = 'major';
-    }
-    return notesType;
-}
-/**
  * Adds collapse tags to sections that exceed the specified item limit.
  *
  * @param sections - The processed section data
- * @param n - Number of items after which to collapse a section
+ * @param limit - Number of items after which to collapse a section
  * @returns SectionData with collapse tags added where needed
  */
-function collapseSections(sections, n) {
-    if (n <= 0) {
+function collapseSections(sections, limit) {
+    if (limit <= 0) {
         return sections; // No collapsing needed
     }
     const result = {};
     // Process each section
     for (const [label, items] of Object.entries(sections)) {
-        if (items.length <= n) {
+        if (items.length <= limit) {
             // No need to collapse
             result[label] = [...items];
         }
@@ -53648,23 +53702,16 @@ function collapseSections(sections, n) {
             result[label] = modifiedItems;
         }
     }
-    // Log the collapsed sections to help with debugging
-    debug(`Collapsed sections structure: ${JSON.stringify(result, null, 2)}`);
     return result;
 }
 /**
- * Splits a markdown string into categorized sections using header and bullet list markers.
+ * Parses markdown release notes into label-keyed sections and the categories that have entries.
  *
- * The function parses the markdown content line by line to detect section headers marked with "### ".
- * When a header matches a category's title, it assigns subsequent bullet list items (lines starting with "* ")
- * to the corresponding section using the first label of the matching category. Empty lines are skipped, and
- * lines that do not match the expected patterns reset the current category.
- *
- * @param markdown - The markdown content to be parsed.
- * @param categories - An array of category definitions, each with a title and associated labels used for mapping sections.
- * @returns An object mapping category labels to arrays of markdown bullet list items.
+ * @param markdown - The markdown content to parse
+ * @param categories - Category definitions to match against section headings
+ * @returns Label-keyed sections and categories with at least one bullet entry
  */
-function splitMarkdownSections(markdown, categories) {
+function parseMarkdownSections(markdown, categories) {
     const lines = markdown.split('\n');
     const sections = {};
     categories.forEach((category) => {
@@ -53672,30 +53719,30 @@ function splitMarkdownSections(markdown, categories) {
             sections[label] = [];
         });
     });
+    const categoriesWithEntries = new Set();
     let currentLabel = '';
+    let currentCategory;
     lines.forEach((line) => {
         const trimmedLine = line.trim();
         if (!trimmedLine)
             return; // Ignore empty lines
-        const sectionMatch = trimmedLine.match(/###\s(.+)/);
-        if (sectionMatch) {
-            const sectionName = sectionMatch[1];
-            const matchedCategory = categories.find((category) => category.title === sectionName);
-            if (matchedCategory) {
-                currentLabel = matchedCategory.labels[0];
-            }
-            else {
-                currentLabel = '';
-            }
+        const matchedCategory = findCategoryForHeading(trimmedLine, categories);
+        if (matchedCategory) {
+            currentCategory = matchedCategory;
+            currentLabel = matchedCategory.labels[0];
         }
         else if (currentLabel !== '' && trimmedLine.startsWith('* ')) {
             sections[currentLabel].push(trimmedLine);
+            if (currentCategory !== undefined) {
+                categoriesWithEntries.add(currentCategory);
+            }
         }
         else {
+            currentCategory = undefined;
             currentLabel = '';
         }
     });
-    return sections;
+    return { sections, categoriesWithEntries: categories.filter((category) => categoriesWithEntries.has(category)) };
 }
 /**
  * Removes conventional commit prefixes from release note entries.
@@ -53730,12 +53777,14 @@ function removeConventionalPrefixes(sections) {
  * Extracts a conventional commit prefix from a string.
  *
  * @param str - The string containing a potential conventional commit prefix.
- * @param regex - The regex pattern to use for matching the prefix.
  * @returns The extracted prefix including scope and colon+space, or an empty string if none found.
  */
-function getPrefix(str, regex) {
-    const match = str.match(regex);
+function getPrefix(str) {
+    const match = str.match(conventionalPrefixRegex);
     return match ? match[0].substring(2) : ''; // Remove "* " prefix
+}
+function formatUpdateEntry(text, prLinks, prefix, botName, defaultBot) {
+    return `* ${prefix || ''}${text} by @${botName || defaultBot} in ${prLinks}`;
 }
 /**
  * Consolidates dependency update entries in release note sections.
@@ -53751,60 +53800,63 @@ function getPrefix(str, regex) {
 function groupDependencyUpdates(sections) {
     const result = {};
     // Optional pattern part for conventional prefixes - can be used to enhance regexes
-    const optionalPrefixPattern = '(?:(?:fix|feat|chore|docs|style|refactor|perf|test|build|ci|revert)(?:\\([^)]+\\))?:\\s+)?';
+    const optionalPrefixPattern = `(?:(?:${conventionalTypes})(?:\\([^)]+\\))?:\\s+)?`;
     // Create enhanced patterns that work with or without conventional prefixes
     const updatePatterns = [
         // Renovate standard dependency updates
         {
             name: 'renovate-dependency',
+            isRenovate: true,
             // Match both "* Update..." and "* chore(deps): update..."
             regex: new RegExp(`\\* ${optionalPrefixPattern}Update (.*?) to (.*?) by @(renovate(?:\\[bot\\])?) in (.*)$`, 'i'),
-            getKey: (matches) => matches[1].trim().toLowerCase(),
             getGroupKey: (matches) => matches[1].trim().toLowerCase(),
             getOriginalName: (matches) => matches[1].trim(),
             getLatestVersion: (matches) => matches[2].trim(),
+            getInitialVersion: () => '',
             getBotName: (matches) => matches[3].trim(),
             getPRUrl: (matches) => matches[4].trim(),
-            formatEntry: (name, latest, _initial, prLinks, prefix, botName) => `* ${prefix || ''}${prefix ? 'update' : 'Update'} ${name} to ${latest} by @${botName || 'renovate'} in ${prLinks}`,
+            formatEntry: (name, latest, _initial, prLinks, prefix, botName) => formatUpdateEntry(`${prefix ? 'update' : 'Update'} ${name} to ${latest}`, prLinks, prefix, botName, 'renovate'),
         },
         // Renovate lock file maintenance
         {
             name: 'renovate-lockfile',
+            isRenovate: true,
             // Match both "* Lock file..." and "* chore(deps): lock file..."
             regex: new RegExp(`\\* ${optionalPrefixPattern}Lock file maintenance by @(renovate(?:\\[bot\\])?) in (.*)$`, 'i'),
-            getKey: () => 'lock-file-maintenance',
             getGroupKey: () => 'lock-file-maintenance',
             getOriginalName: () => 'Lock file maintenance',
             getLatestVersion: () => '',
+            getInitialVersion: () => '',
             getBotName: (matches) => matches[1].trim(),
             getPRUrl: (matches) => matches[2].trim(),
-            formatEntry: (_name, _latest, _initial, prLinks, prefix, botName) => `* ${prefix || ''}${prefix ? 'lock file maintenance' : 'Lock file maintenance'} by @${botName || 'renovate'} in ${prLinks}`,
+            formatEntry: (_name, _latest, _initial, prLinks, prefix, botName) => formatUpdateEntry(prefix ? 'lock file maintenance' : 'Lock file maintenance', prLinks, prefix, botName, 'renovate'),
         },
         // Dependabot updates
         {
             name: 'dependabot',
+            isRenovate: false,
             // Match both "* Bump..." and "* chore(deps): bump..."
             regex: new RegExp(`\\* ${optionalPrefixPattern}Bump (.*?) from (.*?) to (.*?) by @(dependabot(?:\\[bot\\])?) in (.*)$`, 'i'),
-            getKey: (matches) => matches[1].trim().toLowerCase(),
             getGroupKey: (matches) => matches[1].trim().toLowerCase(),
             getOriginalName: (matches) => matches[1].trim(),
             getLatestVersion: (matches) => matches[3].trim(),
             getInitialVersion: (matches) => matches[2].trim(),
             getBotName: (matches) => matches[4].trim(),
             getPRUrl: (matches) => matches[5].trim(),
-            formatEntry: (name, latest, initial, prLinks, prefix, botName) => `* ${prefix || ''}${prefix ? 'bump' : 'Bump'} ${name} from ${initial} to ${latest} by @${botName || 'dependabot'} in ${prLinks}`,
+            formatEntry: (name, latest, initial, prLinks, prefix, botName) => formatUpdateEntry(`${prefix ? 'bump' : 'Bump'} ${name} from ${initial} to ${latest}`, prLinks, prefix, botName, 'dependabot'),
         },
         // Pre-commit-ci updates
         {
             name: 'pre-commit-ci',
+            isRenovate: false,
             regex: /\* \[pre-commit\.ci\] pre-commit autoupdate by @(pre-commit-ci(?:\[bot\])?) in (.*)$/,
-            getKey: () => 'pre-commit',
             getGroupKey: () => 'pre-commit',
             getOriginalName: () => 'pre-commit',
             getLatestVersion: () => '',
+            getInitialVersion: () => '',
             getBotName: (matches) => matches[1].trim(),
             getPRUrl: (matches) => matches[2].trim(),
-            formatEntry: (_name, _latest, _initial, prLinks, prefix, botName) => `* [pre-commit.ci] pre-commit autoupdate by @${botName || 'pre-commit-ci'} in ${prLinks}`,
+            formatEntry: (_name, _latest, _initial, prLinks, _prefix, botName) => `* [pre-commit.ci] pre-commit autoupdate by @${botName || 'pre-commit-ci'} in ${prLinks}`,
         },
     ];
     for (const [label, items] of Object.entries(sections)) {
@@ -53826,33 +53878,32 @@ function groupDependencyUpdates(sections) {
                     const key = `${pattern.name}:${groupKey}`;
                     const prUrl = pattern.getPRUrl(match);
                     // When creating the group, store the prefix and version
-                    if (!updateGroups.has(key)) {
+                    const group = updateGroups.get(key);
+                    if (group === undefined) {
                         updateGroups.set(key, {
                             originalDependencyName: pattern.getOriginalName(match),
-                            latestVersion: pattern.getLatestVersion?.(match) || '',
-                            initialVersion: pattern.getInitialVersion?.(match) || '',
+                            latestVersion: pattern.getLatestVersion(match),
+                            initialVersion: pattern.getInitialVersion(match),
                             allPRs: new Set([prUrl]),
-                            position: i,
                             pattern,
-                            prefix: getPrefix(items[i], conventionalPrefixRegex),
-                            botName: pattern.getBotName?.(match),
+                            prefix: getPrefix(items[i]),
+                            botName: pattern.getBotName(match),
                         });
                     }
                     else {
-                        const group = updateGroups.get(key);
                         group.allPRs.add(prUrl);
                         // When we encounter a newer version, update the prefix along with the version
-                        const latestVersion = pattern.getLatestVersion?.(match) || '';
+                        const latestVersion = pattern.getLatestVersion(match);
                         if (latestVersion &&
                             group.latestVersion &&
-                            isNewerVersion(latestVersion, group.latestVersion, group.originalDependencyName, pattern.name.startsWith('renovate'))) {
+                            isNewerVersion(latestVersion, group.latestVersion, group.originalDependencyName, pattern.isRenovate)) {
                             // Update both version and prefix
                             group.latestVersion = latestVersion;
-                            group.prefix = getPrefix(items[i], conventionalPrefixRegex);
+                            group.prefix = getPrefix(items[i]);
                         }
                         // Update initialVersion if needed (for Dependabot updates)
-                        const initialVersion = pattern.getInitialVersion?.(match) || '';
-                        if (initialVersion && pattern.name === 'dependabot') {
+                        const initialVersion = pattern.getInitialVersion(match);
+                        if (initialVersion) {
                             if (!group.initialVersion || isEarlierVersion(initialVersion, group.initialVersion)) {
                                 group.initialVersion = initialVersion;
                             }
@@ -53887,18 +53938,20 @@ function groupDependencyUpdates(sections) {
             }
             if (groupKey && !processedGroups.has(groupKey)) {
                 const group = updateGroups.get(groupKey);
-                // Format the consolidated entry with properly sorted PR numbers
-                const sortedPRs = Array.from(group.allPRs).sort((a, b) => {
-                    // Extract PR numbers from URLs
-                    const prNumA = parseInt(a.match(/\/pull\/(\d+)$/)?.[1] || '0');
-                    const prNumB = parseInt(b.match(/\/pull\/(\d+)$/)?.[1] || '0');
-                    // Compare numerically
-                    return prNumA - prNumB;
-                });
-                const prLinks = sortedPRs.join(', ');
-                const entry = group.pattern.formatEntry(group.originalDependencyName, group.latestVersion, group.initialVersion, prLinks, group.prefix, group.botName);
-                newItems.push(entry);
-                processedGroups.add(groupKey);
+                if (group !== undefined) {
+                    // Format the consolidated entry with properly sorted PR numbers
+                    const sortedPRs = Array.from(group.allPRs).sort((a, b) => {
+                        // Extract PR numbers from URLs
+                        const prNumA = parseInt(a.match(/\/pull\/(\d+)$/)?.[1] || '0');
+                        const prNumB = parseInt(b.match(/\/pull\/(\d+)$/)?.[1] || '0');
+                        // Compare numerically
+                        return prNumA - prNumB;
+                    });
+                    const prLinks = sortedPRs.join(', ');
+                    const entry = group.pattern.formatEntry(group.originalDependencyName, group.latestVersion, group.initialVersion, prLinks, group.prefix, group.botName);
+                    newItems.push(entry);
+                    processedGroups.add(groupKey);
+                }
             }
             // Skip already processed groups
         }
@@ -53909,10 +53962,9 @@ function groupDependencyUpdates(sections) {
 /**
  * Determines whether a candidate version should replace the current version.
  *
- * This function compares two version strings using several strategies to handle standard semver,
- * non-standard formats (via coercion), and versions with caret or tilde prefixes. If either
- * version string is missing or if an error occurs during comparison, the function falls back to
- * the automated update behavior indicated by the isRenovate flag.
+ * This function compares two version strings using several strategies to handle standard semver and
+ * non-standard formats (via coercion). If either version string is missing or if an error occurs during
+ * comparison, the function falls back to the automated update behavior indicated by the isRenovate flag.
  *
  * @param newVersion - The version string to evaluate as the new version.
  * @param currentVersion - The version string currently in use.
@@ -53950,18 +54002,7 @@ function isNewerVersion(newVersion, currentVersion, packageName, isRenovate) {
             }
             return false;
         }
-        // Strategy 3: Special handling for caret/tilde prefixes
-        const stripPrefixRegex = /[\^~]/g;
-        const strippedNew = newVersion.replace(stripPrefixRegex, '');
-        const strippedCurrent = currentVersion.replace(stripPrefixRegex, '');
-        if (semverExports.valid(strippedNew) && semverExports.valid(strippedCurrent)) {
-            if (semverExports.gt(strippedNew, strippedCurrent)) {
-                debug(`[VERSION] ${newVersion} is newer than ${currentVersion} (stripped)`);
-                return true;
-            }
-            return false;
-        }
-        // Strategy 4: For other cases, trust Renovate's order
+        // Strategy 3: For other cases, trust Renovate's order
         if (isRenovate) {
             debug(`[RENOVATE] Fallback: Using most recent version ${newVersion}`);
             return true;
@@ -53973,6 +54014,45 @@ function isNewerVersion(newVersion, currentVersion, packageName, isRenovate) {
         // For errors with Renovate, trust the most recent PR
         return isRenovate;
     }
+}
+const prereleasePattern = /^v?(\d+(?:\.\d+)*)(?:[-._]?(alpha|a|beta|b|rc|c|pre|preview|dev)[-._]?(\d*))?$/i;
+const prereleaseRanks = {
+    dev: 0,
+    alpha: 1,
+    a: 1,
+    beta: 2,
+    b: 2,
+    pre: 3,
+    preview: 3,
+    rc: 3,
+    c: 3,
+};
+const finalReleaseRank = 4;
+function parseNumericVersion(version) {
+    const match = version.trim().match(prereleasePattern);
+    if (!match) {
+        return undefined;
+    }
+    const suffix = match[2]?.toLowerCase();
+    return {
+        parts: match[1].split('.').map((part) => parseInt(part, 10)),
+        prereleaseRank: suffix ? prereleaseRanks[suffix] : finalReleaseRank,
+        prereleaseNumber: suffix && match[3] ? parseInt(match[3], 10) : 0,
+    };
+}
+function isEarlierNumericVersion(initial, current) {
+    const length = Math.max(initial.parts.length, current.parts.length);
+    for (let i = 0; i < length; i++) {
+        const initPart = initial.parts[i] ?? 0;
+        const currentPart = current.parts[i] ?? 0;
+        if (initPart !== currentPart) {
+            return initPart < currentPart;
+        }
+    }
+    if (initial.prereleaseRank !== current.prereleaseRank) {
+        return initial.prereleaseRank < current.prereleaseRank;
+    }
+    return initial.prereleaseNumber < current.prereleaseNumber;
 }
 /**
  * Compares two version strings and determines if the initial version is earlier than the current one.
@@ -53991,17 +54071,22 @@ function isEarlierVersion(initialVersion, currentInitialVersion) {
         if (semverExports.valid(initialVersion) && semverExports.valid(currentInitialVersion)) {
             return semverExports.lt(initialVersion, currentInitialVersion);
         }
-        // For non-semver versions, try to extract numbers for comparison
+        const parsedInitial = parseNumericVersion(initialVersion);
+        const parsedCurrent = parseNumericVersion(currentInitialVersion);
+        if (parsedInitial !== undefined && parsedCurrent !== undefined) {
+            return isEarlierNumericVersion(parsedInitial, parsedCurrent);
+        }
+        // For other non-semver versions, compare the numeric sequence lexicographically
         const initNumbers = initialVersion.match(/\d+/g) || [];
         const groupInitNumbers = currentInitialVersion.match(/\d+/g) || [];
-        // Simple heuristic: compare the first number in each
         if (initNumbers.length > 0 && groupInitNumbers.length > 0) {
-            const firstInitNumber = initNumbers[0];
-            const firstGroupNumber = groupInitNumbers[0];
-            if (firstInitNumber && firstGroupNumber) {
-                const parsedInit = parseInt(firstInitNumber);
-                const parsedGroup = parseInt(firstGroupNumber);
-                return parsedInit < parsedGroup;
+            const length = Math.max(initNumbers.length, groupInitNumbers.length);
+            for (let i = 0; i < length; i++) {
+                const parsedInit = parseInt(initNumbers[i] ?? '0', 10);
+                const parsedGroup = parseInt(groupInitNumbers[i] ?? '0', 10);
+                if (parsedInit !== parsedGroup) {
+                    return parsedInit < parsedGroup;
+                }
             }
         }
         return false;
@@ -54022,151 +54107,139 @@ function capitalizeFirstWord(str) {
     return words.join(' ');
 }
 
-const NEXT_RELEASE_SENTINEL = 'next';
-async function getRelease(client, inputs) {
-    const releaseResponse = {
-        latestRelease: 'v0.0.0',
-        releases: [],
-        branch: '',
-        isTag: false,
-        nextRelease: '',
+async function debugSections(groupName, sections) {
+    await group(groupName, async () => {
+        debug(JSON.stringify(sections, null, 2));
+    });
+}
+/**
+ * Determines the version bump from the categories that have entries in the generated notes.
+ *
+ * A major category takes precedence over a minor one; when neither is present the bump is patch.
+ *
+ * @param categoriesWithEntries - Categories that have bullet entries in the generated notes
+ * @param categories - Category definitions loaded from the release configuration
+ * @param inputs - Action inputs providing the major and minor labels
+ * @returns The version bump: `'major'`, `'minor'`, or `'patch'`
+ */
+function getVersionBump(categoriesWithEntries, categories, inputs) {
+    const populatedCategories = new Set(categoriesWithEntries);
+    const categoryForLabel = (label) => {
+        if (label === '') {
+            return undefined;
+        }
+        return categories.find((category) => category.labels.includes(label));
     };
-    const context = await getContext(inputs.context);
-    try {
-        // get all releases
-        const releases = await client.paginate(client.rest.repos.listReleases, {
-            ...context.repo,
-            per_page: 100,
-        });
-        releases.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-        releaseResponse.releases = releases;
-        const isTag = context.ref.startsWith('refs/tags/');
-        releaseResponse.branch = isTag ? 'tag' : context.ref.replace('refs/heads/', '');
-        releaseResponse.isTag = isTag;
-        debug(`Current branch: ${releaseResponse.branch}`);
-        releaseResponse.nextRelease = isTag ? context.ref.replace('refs/tags/', '') : NEXT_RELEASE_SENTINEL;
-        if (releases.length === 0) {
-            debug(`No releases found`);
-            return releaseResponse;
-        }
-        const releaseInCurrent = releases.find((release) => !release.draft && release.target_commitish === releaseResponse.branch);
-        if (releaseInCurrent === undefined) {
-            debug(`No release found for branch ${releaseResponse.branch}`);
-            // find latest release that is not a draft
-            const latestNonDraft = releases.find((release) => !release.draft);
-            if (latestNonDraft === undefined) {
-                return releaseResponse;
-            }
-            releaseResponse.latestRelease = latestNonDraft.tag_name;
-        }
-        else {
-            releaseResponse.latestRelease = releaseInCurrent.tag_name;
-        }
+    const majorCategory = categoryForLabel(inputs.majorLabel);
+    if (majorCategory !== undefined && populatedCategories.has(majorCategory)) {
+        return 'major';
     }
-    catch (error$1) {
-        error(`Error getting releases: ${error$1}`);
-        throw error$1;
+    const minorCategory = categoryForLabel(inputs.minorLabel);
+    if (minorCategory !== undefined && populatedCategories.has(minorCategory)) {
+        return 'minor';
     }
-    return releaseResponse;
+    return 'patch';
 }
-async function createOrUpdateRelease(client, inputs, releaseData) {
-    const context = await getContext(inputs.context);
-    const releases = releaseData.releases;
-    const nextRelease = releaseData.nextRelease;
-    const isTagRun = releaseData.isTag;
-    let releaseToUpdate;
-    if (isTagRun) {
-        const sameTagDraft = releases.find((release) => release.draft && release.tag_name === nextRelease);
-        const sameTagPublished = releases.find((release) => !release.draft && release.tag_name === nextRelease);
-        // Tag flow precedence:
-        // 1) Same tag draft
-        // 2) Same tag published release
-        // 3) Create a new release
-        releaseToUpdate = sameTagDraft ?? sameTagPublished;
-    }
-    else {
-        // Branch flow: match tag+branch first, then fall back to latest draft on branch.
-        releaseToUpdate = releases.find((release) => release.draft && release.tag_name === nextRelease && release.target_commitish === releaseData.branch);
-        if (releaseToUpdate === undefined) {
-            releaseToUpdate = releases.find((release) => release.draft && release.target_commitish === releaseData.branch);
-        }
-    }
-    const draft = isTagRun ? (releaseToUpdate?.draft === false ? false : !inputs.publish) : true;
-    const targetCommitish = isTagRun ? (releaseToUpdate?.target_commitish ?? context.sha) : releaseData.branch;
-    debug(`targetCommitish: ${targetCommitish}`);
-    const newReleaseNotes = await generateReleaseNotes(client, inputs, { ...releaseData, branch: targetCommitish });
-    let response;
-    if (!inputs.dryRun) {
-        const releaseParams = {
-            ...context.repo,
-            tag_name: nextRelease,
-            name: nextRelease,
-            target_commitish: targetCommitish,
-            body: newReleaseNotes,
-            draft: draft,
-        };
-        response = await (releaseToUpdate === undefined
-            ? client.rest.repos.createRelease({
-                ...releaseParams,
-            })
-            : client.rest.repos.updateRelease({
-                ...releaseParams,
-                release_id: releaseToUpdate.id,
-            }));
-    }
-    const separator = '----------------------------------';
-    startGroup(`${releaseToUpdate === undefined ? 'Create' : 'Update'} release for ${nextRelease}`);
-    info(separator);
-    info(`latestRelease: ${releaseData.latestRelease}`);
-    info(separator);
-    info(`releaseNotes: ${newReleaseNotes}`);
-    info(separator);
-    info(`releaseURL: ${response?.data?.html_url}`);
-    info(separator);
-    debug(`releaseToUpdate: ${JSON.stringify(releaseToUpdate, null, 2)}`);
-    debug(`${releaseToUpdate === undefined ? 'create' : 'update'}Release: ${JSON.stringify(response?.data, null, 2)}`);
-    endGroup();
-    setOutput('release-notes', newReleaseNotes.trim());
-    setOutput('release-id', response?.data?.id !== undefined ? String(response.data.id) : '');
-    setOutput('release-url', response?.data?.html_url?.trim() ?? '');
+// GitHub echoes tag_name in the Full Changelog URL (compare/<prev>...<tag> or commits/<tag>);
+// rewrite the branch-run placeholder to the computed tag.
+function replaceCompareTag(body, placeholderTag, nextVersion) {
+    const escapedTag = placeholderTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const fullChangelogPattern = new RegExp(`(\\*\\*Full Changelog\\*\\*: https?://\\S+/(?:compare/\\S*\\.\\.\\.|commits/))${escapedTag}(?=\\s|$|\\))`, 'g');
+    return body.replace(fullChangelogPattern, (_match, prefix) => `${prefix}${nextVersion}`);
 }
-
 /**
- * Retrieve the category title for a given label.
+ * Generates and formats release notes for a GitHub repository.
  *
- * @param inputs - Action inputs and configuration used to load categories
- * @param label - The label to look up; if empty or not found, an empty string is returned
- * @returns The matching category title, or an empty string if `label` is empty or no category matches
+ * Fetches release notes once from GitHub, splits them into categorized sections, optionally removes conventional
+ * prefixes, groups dependency updates and collapses sections, then rebuilds the Markdown and applies header and
+ * footer templates. The version bump is derived from the category headings that have entries in the generated
+ * Markdown before template rendering; header and footer templates are rendered with the computed next version.
+ *
+ * @param client - Octokit client used to call GitHub
+ * @param inputs - Parsed action inputs
+ * @param request - Notes target: tag name, latest release, target commitish, and whether the tag fixes the version
+ * @returns The rendered release notes, structured sections, rendered header/footer, and next version
  */
-async function getTitleForLabel(inputs, label) {
-    if (label === '') {
-        return '';
-    }
+async function generateReleaseNotes(client, inputs, request) {
+    const context = await getContext(inputs.context);
+    const previousTag = semverExports.valid(request.latestRelease) && semverExports.gt(request.latestRelease, '0.0.0') ? request.latestRelease : '';
+    const notes = await client.rest.repos.generateReleaseNotes({
+        ...context.repo,
+        tag_name: request.tagName,
+        previous_tag_name: previousTag,
+        target_commitish: request.targetCommitish,
+        configuration_file_path: inputs.configPath,
+    });
+    let body = notes.data.body;
+    // get all the variables from inputs.variables
+    // Split only on the first '=' so values containing '=' (e.g. URLs) are preserved.
+    const variables = inputs.variables.reduce((acc, variable) => {
+        const eqIdx = variable.indexOf('=');
+        if (eqIdx === -1)
+            return acc;
+        acc[variable.slice(0, eqIdx)] = variable.slice(eqIdx + 1);
+        return acc;
+    }, {});
     const categories = await getCategories(inputs);
-    const category = categories.find((category) => category.labels.includes(label));
-    if (category === undefined) {
-        return '';
+    const parsed = parseMarkdownSections(body, categories);
+    let sections = parsed.sections;
+    let nextVersion = request.tagName;
+    if (!request.isTag) {
+        const versionBump = getVersionBump(parsed.categoriesWithEntries, categories, inputs);
+        const incremented = semverExports.inc(request.latestRelease, versionBump);
+        if (!incremented) {
+            throw new Error(`Could not compute next version from latest release '${request.latestRelease}'. Ensure it is a valid semver tag.`);
+        }
+        nextVersion = `v${incremented}`;
+        body = replaceCompareTag(body, request.tagName, nextVersion);
     }
-    return category.title;
-}
-/**
- * Computes the next semantic version based on release notes and action inputs.
- *
- * @param releaseData - Current release metadata including the latest published version
- * @param inputs - Action inputs providing label and configuration values
- * @param notes - Markdown release notes used to detect version bump type
- * @returns The incremented version string (e.g. `'1.2.3'`), or `''` if the latest release tag is not valid semver
- */
-async function getVersionIncrease(releaseData, inputs, notes) {
-    const majorTitle = await getTitleForLabel(inputs, inputs.majorLabel);
-    const minorTitle = await getTitleForLabel(inputs, inputs.minorLabel);
-    const parsedType = parseNotes(notes, majorTitle, minorTitle);
-    // parseNotes always returns one of these three values; validate before casting to catch
-    // any future changes to parseNotes that might introduce unexpected return values.
-    const version = parsedType === 'major' || parsedType === 'minor' || parsedType === 'patch' ? parsedType : 'patch';
-    return semverExports.inc(releaseData.latestRelease, version) || '';
+    if (inputs.removeConventionalPrefixes) {
+        sections = removeConventionalPrefixes(sections);
+        await debugSections('Removing conventional commit prefixes', sections);
+    }
+    if (inputs.groupDependencies) {
+        sections = groupDependencyUpdates(sections);
+        await debugSections('Grouping dependency updates', sections);
+    }
+    if (inputs.collapseAfter > 0) {
+        sections = collapseSections(sections, inputs.collapseAfter);
+        await debugSections('Collapsing sections', sections);
+    }
+    body = rebuildMarkdown(body, sections, categories);
+    // variables to replace in header and footer
+    const data = {
+        version: nextVersion,
+        'version-number': nextVersion.replace('v', ''),
+        'previous-version': request.latestRelease,
+        'previous-version-number': request.latestRelease.replace('v', ''),
+        ...variables,
+    };
+    let header;
+    if (inputs.header) {
+        const template = Handlebars.compile(inputs.header);
+        header = template(data);
+        body = `${header}\n\n${body}`;
+    }
+    let footer;
+    if (inputs.footer) {
+        const template = Handlebars.compile(inputs.footer);
+        footer = template(data);
+        body = `${body}\n\n${footer}`;
+    }
+    return { body, sections, header, footer, nextVersion };
 }
 
+async function getBranchHeadSha(client, repo, branch) {
+    const ref = await client.rest.git.getRef({ ...repo, ref: `heads/${branch}` });
+    return ref.data.object.sha;
+}
+/**
+ * Runs the draft-release action: resolves inputs and context, generates release notes (regenerating against the
+ * computed tag when it already exists on branch runs), computes the next version for branch runs, publishes the
+ * release, and sets action outputs.
+ *
+ * @returns Resolves when the action completes; failures are reported through `core.setFailed`
+ */
 async function run() {
     try {
         const inputs = getInputs();
@@ -54200,18 +54273,137 @@ async function run() {
                 info(`-`.repeat(20));
             });
         });
-        if (releaseData.nextRelease === NEXT_RELEASE_SENTINEL) {
-            // generate release notes for the next release
-            const releaseNotes = await generateReleaseNotes(client, inputs, releaseData);
-            const versionIncrease = await getVersionIncrease(releaseData, inputs, releaseNotes);
-            if (!versionIncrease) {
-                throw new Error(`Could not compute next version from latest release '${releaseData.latestRelease}'. Ensure it is a valid semver tag.`);
+        let notes;
+        let target;
+        let notesAreForExistingTag = false;
+        if (!releaseData.isTag) {
+            const resolveTargetAndCheckTag = async () => {
+                const resolvedTarget = resolveReleaseTarget(releaseData, context.sha);
+                let existingTagRefs = await client.rest.git.listMatchingRefs({
+                    ...context.repo,
+                    ref: `tags/${releaseData.nextRelease}`,
+                });
+                const hasExactTag = () => existingTagRefs.data.some((ref) => ref.ref === `refs/tags/${releaseData.nextRelease}`);
+                if (!inputs.dryRun && resolvedTarget.releaseToUpdate?.tag_name !== releaseData.nextRelease) {
+                    const publishedRelease = releaseData.releases.find((release) => !release.draft && release.tag_name === releaseData.nextRelease);
+                    if (publishedRelease !== undefined) {
+                        throw new Error(`Release for tag '${releaseData.nextRelease}' already exists and is published; refusing to create a duplicate draft.`);
+                    }
+                }
+                if (!hasExactTag()) {
+                    // Revalidate before accepting the placeholder notes body; this narrows, but cannot close, the tag-creation race.
+                    existingTagRefs = await client.rest.git.listMatchingRefs({
+                        ...context.repo,
+                        ref: `tags/${releaseData.nextRelease}`,
+                    });
+                }
+                return { target: resolvedTarget, hasExactTag: hasExactTag() };
+            };
+            // Branch run: the notes determine the version bump before the next tag exists.
+            // Use a fresh placeholder tag so an existing tag named "next" can never become the target.
+            const initialBranchSha = await getBranchHeadSha(client, context.repo, releaseData.branch);
+            notes = await generateReleaseNotes(client, inputs, {
+                tagName: `next-placeholder-${randomUUID()}`,
+                latestRelease: releaseData.latestRelease,
+                targetCommitish: releaseData.branch,
+                isTag: false,
+            });
+            releaseData.nextRelease = notes.nextVersion;
+            const initialResolution = await resolveTargetAndCheckTag();
+            target = initialResolution.target;
+            let hasExactTag = initialResolution.hasExactTag;
+            if (!hasExactTag && (await getBranchHeadSha(client, context.repo, releaseData.branch)) !== initialBranchSha) {
+                const previousNextRelease = releaseData.nextRelease;
+                // The branch advanced since the probe: refresh notes against the current branch so the bump is recomputed.
+                notes = await generateReleaseNotes(client, inputs, {
+                    tagName: `next-placeholder-${randomUUID()}`,
+                    latestRelease: releaseData.latestRelease,
+                    targetCommitish: releaseData.branch,
+                    isTag: false,
+                });
+                releaseData.nextRelease = notes.nextVersion;
+                if (releaseData.nextRelease !== previousNextRelease) {
+                    // The version changed: repeat target selection, tag, and published-release checks for the new version.
+                    const refreshedResolution = await resolveTargetAndCheckTag();
+                    target = refreshedResolution.target;
+                    hasExactTag = refreshedResolution.hasExactTag;
+                }
             }
-            releaseData.nextRelease = 'v' + versionIncrease;
+            if (hasExactTag) {
+                // The computed tag already exists: regenerate notes against that tag so later changes are excluded.
+                notes = await generateReleaseNotes(client, inputs, {
+                    tagName: releaseData.nextRelease,
+                    latestRelease: releaseData.latestRelease,
+                    targetCommitish: releaseData.branch,
+                    isTag: true,
+                });
+                releaseData.nextRelease = notes.nextVersion;
+                notesAreForExistingTag = true;
+            }
         }
-        setOutput('version', releaseData.nextRelease);
-        // create or update release
-        await createOrUpdateRelease(client, inputs, releaseData);
+        else {
+            target = resolveReleaseTarget(releaseData, context.sha);
+            notes = await generateReleaseNotes(client, inputs, {
+                tagName: releaseData.nextRelease,
+                latestRelease: releaseData.latestRelease,
+                targetCommitish: target.targetCommitish,
+                isTag: releaseData.isTag,
+            });
+            releaseData.nextRelease = notes.nextVersion;
+        }
+        const setNotesOutputs = () => {
+            setOutput('version', notes.nextVersion);
+            setOutput('release-notes', notes.body.trim());
+            setOutput('release-sections', JSON.stringify(notes.sections));
+            if (notes.header !== undefined) {
+                setOutput('release-header', notes.header.trim());
+            }
+            if (notes.footer !== undefined) {
+                setOutput('release-footer', notes.footer.trim());
+            }
+        };
+        setNotesOutputs();
+        const { releaseId, releaseUrl } = await createOrUpdateRelease(client, inputs, releaseData, notes, target);
+        setOutput('release-id', releaseId);
+        setOutput('release-url', releaseUrl);
+        if (!releaseData.isTag && !inputs.dryRun && !notesAreForExistingTag) {
+            // A tag created during publication can invalidate the placeholder branch notes; reconcile after writing.
+            const publishedTagRefs = await client.rest.git.listMatchingRefs({
+                ...context.repo,
+                ref: `tags/${releaseData.nextRelease}`,
+            });
+            if (publishedTagRefs.data.some((ref) => ref.ref === `refs/tags/${releaseData.nextRelease}`)) {
+                const tagNotes = await generateReleaseNotes(client, inputs, {
+                    tagName: releaseData.nextRelease,
+                    latestRelease: releaseData.latestRelease,
+                    targetCommitish: releaseData.branch,
+                    isTag: true,
+                });
+                let canUpdateRelease = false;
+                if (releaseId !== '') {
+                    const currentRelease = await client.rest.repos.getRelease({
+                        ...context.repo,
+                        release_id: Number(releaseId),
+                    });
+                    canUpdateRelease =
+                        currentRelease.data.draft === true &&
+                            currentRelease.data.tag_name === releaseData.nextRelease &&
+                            currentRelease.data.body === notes.body;
+                    if (canUpdateRelease) {
+                        await client.rest.repos.updateRelease({
+                            ...context.repo,
+                            release_id: Number(releaseId),
+                            body: tagNotes.body,
+                        });
+                    }
+                }
+                if (canUpdateRelease) {
+                    notes = tagNotes;
+                    releaseData.nextRelease = notes.nextVersion;
+                    setNotesOutputs();
+                }
+            }
+        }
     }
     catch (error) {
         if (error instanceof Error)

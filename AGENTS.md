@@ -23,6 +23,7 @@ dist/             # Compiled Rollup bundle (committed, do not edit manually)
 lib/              # tsc output from manual type-checks (gitignored, not used at runtime)
 .github/          # Workflows, release category config, jactionlint config
 docs/agents/      # Agent skill configuration (issue tracker, domain docs)
+docs/adr/         # Architecture decision records
 GLOSSARY.md       # Domain glossary
 action.yml        # GitHub Action definition
 rollup.config.ts  # Bundler config (ES module output)
@@ -41,11 +42,11 @@ Source modules in `src/`:
 | File | Responsibility |
 | --- | --- |
 | `index.ts` | Entrypoint — calls `run()` |
-| `main.ts` | Orchestration — wires all modules together |
+| `main.ts` | Orchestration — generates notes (regenerating for an existing tag), computes the version, publishes, sets outputs |
 | `context.ts` | Parses action inputs into `Inputs` interface |
-| `release.ts` | GitHub API calls: list/create/update releases |
-| `notes.ts` | Release note generation, grouping, collapsing |
-| `version.ts` | SemVer bump calculation |
+| `release.ts` | Release selection and GitHub API calls: list/create/update releases |
+| `notes.ts` | Deep release-notes module: one GitHub request per generation, structured sections, bump/version, header/footer rendering |
+| `markdown.ts` | Internal release-notes Markdown transforms (sections, prefixes, dependency grouping, collapse, rebuild) |
 | `category.ts` | Reads `.github/release.yml` for PR label categories |
 
 ---
@@ -219,11 +220,11 @@ hooks run only the `linters` group (no build/postlint/precommit steps).
 
 ### Naming Conventions
 
-- **Variables and functions:** `camelCase` — `releaseData`, `getVersionIncrease`
+- **Variables and functions:** `camelCase` — `releaseData`, `generateReleaseNotes`
 - **Interfaces and type aliases:** `PascalCase` — `Inputs`, `ReleaseData`, `Category`
-- **Source files:** lowercase single-word — `notes.ts`, `release.ts`, `version.ts`
+- **Source files:** lowercase single-word — `notes.ts`, `release.ts`, `markdown.ts`
 - **Test files:** `<module>.test.ts` mirroring the source module — `notes.test.ts`
-- **Fixture files:** `<packageName>.ts` — `github.ts`, `core.ts`
+- **Fixture files:** `<name>.ts` — `github.ts`, `core.ts`, `markdown.ts`
 - Boolean action inputs use descriptive names without `is` prefix: `dryRun`, `publish`,
   `groupDependencies`, `removeConventionalPrefixes`
 

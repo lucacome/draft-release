@@ -20,10 +20,17 @@ const paginateImpl = async (method: (options: Record<string, unknown>) => Promis
   return response.data
 }
 
+export const listMatchingRefs = jest.fn().mockResolvedValue({data: []})
+export const getRef = jest.fn().mockResolvedValue({data: {object: {sha: 'abc123'}}})
+
 export const getOctokit = jest.fn<typeof github.getOctokit>().mockImplementation(
   () =>
     ({
       rest: {
+        git: {
+          getRef,
+          listMatchingRefs,
+        },
         repos: {
           listReleases: jest.fn(),
           createRelease: jest.fn(),

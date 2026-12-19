@@ -11,14 +11,20 @@ jest.unstable_mockModule('../src/context.js', () => ({
 }))
 
 const github = await import('@actions/github')
-const core = await import('@actions/core')
 const {ContextSource, getContext} = await import('../src/context.js')
 
-const {getRelease, createOrUpdateRelease} = await import('../src/release.js')
+const {getRelease, createOrUpdateRelease, selectReleaseToUpdate, resolveReleaseTarget} = await import('../src/release.js')
 import type {Inputs} from '../src/context.js'
 import type {ReleaseData} from '../src/release.js'
+import type {ReleaseNotes} from '../src/notes.js'
 
 let gh: ReturnType<typeof github.getOctokit>
+
+const makeReleaseNotes = (): ReleaseNotes => ({
+  body: 'header',
+  sections: {},
+  nextVersion: 'v1.0.1',
+})
 
 const workflowInputs: Inputs = {
   githubToken: '_',
@@ -235,6 +241,215 @@ describe('getRelease', () => {
     expect(releaseData.latestRelease).toBe('v1.0.0')
   })
 
+  it('should exclude the current tag when finding the previous release on a tag rerun', async () => {
+    jest.mocked(getContext).mockResolvedValue({
+      ...githubfix.context,
+      ref: 'refs/tags/v1.0.1',
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mockResponse: any = {
+      headers: {},
+      status: 200,
+      data: [
+        {
+          tag_name: 'v1.0.1',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-02T00:00:00Z',
+        },
+        {
+          tag_name: 'v1.0.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-01T00:00:00Z',
+        },
+      ],
+    }
+
+    jest.spyOn(gh.rest.repos, 'listReleases').mockResolvedValue(mockResponse)
+
+    const releaseData = await getRelease(gh, workflowInputs)
+
+    expect(releaseData.nextRelease).toBe('v1.0.1')
+    expect(releaseData.latestRelease).toBe('v1.0.0')
+  })
+
+  it('should select the release before an older tag when rerunning it after a newer release', async () => {
+    jest.mocked(getContext).mockResolvedValue({
+      ...githubfix.context,
+      ref: 'refs/tags/v1.0.1',
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mockResponse: any = {
+      headers: {},
+      status: 200,
+      data: [
+        {
+          tag_name: 'v2.0.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-03T00:00:00Z',
+        },
+        {
+          tag_name: 'v1.0.1',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-02T00:00:00Z',
+        },
+        {
+          tag_name: 'v1.0.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-01T00:00:00Z',
+        },
+      ],
+    }
+
+    jest.spyOn(gh.rest.repos, 'listReleases').mockResolvedValue(mockResponse)
+
+    const releaseData = await getRelease(gh, workflowInputs)
+
+    expect(releaseData.nextRelease).toBe('v1.0.1')
+    expect(releaseData.latestRelease).toBe('v1.0.0')
+  })
+
+  it('should select a lower semver release even when its created_at is later than the current tag', async () => {
+    jest.mocked(getContext).mockResolvedValue({
+      ...githubfix.context,
+      ref: 'refs/tags/v1.2.0',
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mockResponse: any = {
+      headers: {},
+      status: 200,
+      data: [
+        {
+          tag_name: 'v1.0.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-03T00:00:00Z',
+        },
+        {
+          tag_name: 'v1.2.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-01T00:00:00Z',
+        },
+        {
+          tag_name: 'v1.3.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-04T00:00:00Z',
+        },
+      ],
+    }
+
+    jest.spyOn(gh.rest.repos, 'listReleases').mockResolvedValue(mockResponse)
+
+    const releaseData = await getRelease(gh, workflowInputs)
+
+    expect(releaseData.nextRelease).toBe('v1.2.0')
+    expect(releaseData.latestRelease).toBe('v1.0.0')
+  })
+
+  it('should select the latest older release when releasing an older tag for the first time', async () => {
+    jest.mocked(getContext).mockResolvedValue({
+      ...githubfix.context,
+      ref: 'refs/tags/v1.0.5',
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mockResponse: any = {
+      headers: {},
+      status: 200,
+      data: [
+        {
+          tag_name: 'v2.0.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-03T00:00:00Z',
+        },
+        {
+          tag_name: 'v1.0.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-01T00:00:00Z',
+        },
+      ],
+    }
+
+    jest.spyOn(gh.rest.repos, 'listReleases').mockResolvedValue(mockResponse)
+
+    const releaseData = await getRelease(gh, workflowInputs)
+
+    expect(releaseData.nextRelease).toBe('v1.0.5')
+    expect(releaseData.latestRelease).toBe('v1.0.0')
+  })
+
+  it('should return v0.0.0 when only newer releases exist for a new older tag', async () => {
+    jest.mocked(getContext).mockResolvedValue({
+      ...githubfix.context,
+      ref: 'refs/tags/v1.0.5',
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mockResponse: any = {
+      headers: {},
+      status: 200,
+      data: [
+        {
+          tag_name: 'v2.0.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-01T00:00:00Z',
+        },
+      ],
+    }
+
+    jest.spyOn(gh.rest.repos, 'listReleases').mockResolvedValue(mockResponse)
+
+    const releaseData = await getRelease(gh, workflowInputs)
+
+    expect(releaseData.nextRelease).toBe('v1.0.5')
+    expect(releaseData.latestRelease).toBe('v0.0.0')
+  })
+
+  it('should return v0.0.0 when the only published release is the current tag', async () => {
+    jest.mocked(getContext).mockResolvedValue({
+      ...githubfix.context,
+      ref: 'refs/tags/v1.0.1',
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mockResponse: any = {
+      headers: {},
+      status: 200,
+      data: [
+        {
+          tag_name: 'v1.0.1',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-02T00:00:00Z',
+        },
+      ],
+    }
+
+    jest.spyOn(gh.rest.repos, 'listReleases').mockResolvedValue(mockResponse)
+
+    const releaseData = await getRelease(gh, workflowInputs)
+
+    expect(releaseData.latestRelease).toBe('v0.0.0')
+  })
+
   it('should not treat a branch named "tag" as a tag-triggered run', async () => {
     jest.mocked(getContext).mockResolvedValue({
       ...githubfix.context,
@@ -309,8 +524,6 @@ describe('getRelease', () => {
 describe('createOrUpdateRelease', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let mockResponse: any
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let mockNotes: any
   const inputs: Inputs = {
     githubToken: '_',
     majorLabel: 'major',
@@ -343,15 +556,6 @@ describe('createOrUpdateRelease', () => {
         body: 'header',
       },
     }
-
-    mockNotes = {
-      headers: {},
-      status: 200,
-      data: {
-        body: 'header',
-        name: 'v1.0.1',
-      },
-    }
   })
 
   it('should create a new release draft', async () => {
@@ -366,12 +570,10 @@ describe('createOrUpdateRelease', () => {
     const mockReleases = jest.spyOn(gh.rest.repos, 'createRelease')
     mockReleases.mockResolvedValue(mockResponse)
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockReleases).toHaveBeenCalledTimes(1)
+    expect(mockReleases).toHaveBeenCalledWith(expect.objectContaining({body: 'header'}))
   })
 
   it('should update an existing release draft', async () => {
@@ -402,19 +604,13 @@ describe('createOrUpdateRelease', () => {
     const mockReleases = jest.spyOn(gh.rest.repos, 'updateRelease')
     mockReleases.mockResolvedValue(mockResponse)
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockReleases).toHaveBeenCalledTimes(1)
   })
 
-  it('should skip API calls and output empty strings when dryRun is true', async () => {
+  it('should skip API calls and return empty release id and url when dryRun is true', async () => {
     const dryRunInputs: Inputs = {...inputs, dryRun: true}
-
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
 
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
@@ -427,13 +623,17 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v1.0.1',
     }
 
-    await createOrUpdateRelease(gh, dryRunInputs, releaseData)
+    const result = await createOrUpdateRelease(
+      gh,
+      dryRunInputs,
+      releaseData,
+      makeReleaseNotes(),
+      resolveReleaseTarget(releaseData, 'abc123'),
+    )
 
     expect(mockCreate).not.toHaveBeenCalled()
     expect(mockUpdate).not.toHaveBeenCalled()
-
-    expect(core.setOutput).toHaveBeenCalledWith('release-id', '')
-    expect(core.setOutput).toHaveBeenCalledWith('release-url', '')
+    expect(result).toEqual({releaseId: '', releaseUrl: ''})
   })
 
   it('should create a new draft when branch is tag but no matching draft exists', async () => {
@@ -445,13 +645,10 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v1.0.1',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
     mockCreate.mockResolvedValue(mockResponse)
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockCreate).toHaveBeenCalledTimes(1)
     expect(mockCreate).toHaveBeenCalledWith(
@@ -461,8 +658,6 @@ describe('createOrUpdateRelease', () => {
         draft: true,
       }),
     )
-    // generateReleaseNotes must not receive 'tag' as target_commitish
-    expect(mockReleaseNotes).toHaveBeenCalledWith(expect.objectContaining({target_commitish: 'abc123'}))
   })
 
   it('should use branch-mode matching when branch name is "tag" but isTag is false', async () => {
@@ -483,15 +678,12 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v1.1.0',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
     mockUpdate.mockResolvedValue(mockResponse)
 
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockCreate).not.toHaveBeenCalled()
     expect(mockUpdate).toHaveBeenCalledWith(
@@ -522,13 +714,10 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v1.0.1',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
     mockUpdate.mockResolvedValue(mockResponse)
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockUpdate).toHaveBeenCalledTimes(1)
     expect(mockUpdate).toHaveBeenCalledWith(
@@ -540,8 +729,6 @@ describe('createOrUpdateRelease', () => {
         draft: true,
       }),
     )
-    // generateReleaseNotes must receive the draft's branch, not 'tag'
-    expect(mockReleaseNotes).toHaveBeenCalledWith(expect.objectContaining({target_commitish: 'main'}))
   })
 
   it('should prefer same-tag draft over same-tag published release', async () => {
@@ -569,13 +756,10 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v1.0.1',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
     mockUpdate.mockResolvedValue(mockResponse)
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -588,7 +772,7 @@ describe('createOrUpdateRelease', () => {
 
   it('should update an existing same-tag published release and keep it published when publish is false', async () => {
     const releaseData: ReleaseData = {
-      latestRelease: 'v1.0.1',
+      latestRelease: 'v1.0.0',
       releases: [
         {
           id: 5,
@@ -604,15 +788,12 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v1.0.1',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
     mockUpdate.mockResolvedValue(mockResponse)
 
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockCreate).not.toHaveBeenCalled()
     expect(mockUpdate).toHaveBeenCalledWith(
@@ -636,13 +817,10 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v1.0.1',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
     mockCreate.mockResolvedValue(mockResponse)
 
-    await createOrUpdateRelease(gh, publishInputs, releaseData)
+    await createOrUpdateRelease(gh, publishInputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockCreate).toHaveBeenCalledTimes(1)
     expect(mockCreate).toHaveBeenCalledWith(
@@ -674,13 +852,10 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v1.0.1',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
     mockUpdate.mockResolvedValue(mockResponse)
 
-    await createOrUpdateRelease(gh, publishInputs, releaseData)
+    await createOrUpdateRelease(gh, publishInputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockUpdate).toHaveBeenCalledTimes(1)
     expect(mockUpdate).toHaveBeenCalledWith(
@@ -711,14 +886,11 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v2.0.0',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
     mockCreate.mockResolvedValue(mockResponse)
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(mockCreate).toHaveBeenCalledWith(
@@ -749,14 +921,11 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v2.0.0',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
     mockCreate.mockResolvedValue(mockResponse)
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(mockCreate).toHaveBeenCalledWith(
@@ -787,15 +956,12 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v2.1.0',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
     mockUpdate.mockResolvedValue(mockResponse)
 
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockCreate).not.toHaveBeenCalled()
     expect(mockUpdate).toHaveBeenCalledTimes(1)
@@ -827,15 +993,12 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v2.1.0',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
     mockCreate.mockResolvedValue(mockResponse)
 
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(mockCreate).toHaveBeenCalledTimes(1)
@@ -866,15 +1029,12 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v2.1.0',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
     mockCreate.mockResolvedValue(mockResponse)
 
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(mockCreate).toHaveBeenCalledTimes(1)
@@ -912,15 +1072,12 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v2.1.0',
     }
 
-    const mockReleaseNotes = jest.spyOn(gh.rest.repos, 'generateReleaseNotes')
-    mockReleaseNotes.mockResolvedValue(mockNotes)
-
     const mockUpdate = jest.spyOn(gh.rest.repos, 'updateRelease')
     mockUpdate.mockResolvedValue(mockResponse)
 
     const mockCreate = jest.spyOn(gh.rest.repos, 'createRelease')
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
     expect(mockCreate).not.toHaveBeenCalled()
     expect(mockUpdate).toHaveBeenCalledTimes(1)
@@ -934,7 +1091,7 @@ describe('createOrUpdateRelease', () => {
     )
   })
 
-  it('should set release-id and release-url outputs from the API response', async () => {
+  it('should return release-id and release-url from the API response', async () => {
     const releaseData: ReleaseData = {
       latestRelease: 'v1.0.0',
       releases: [],
@@ -943,12 +1100,80 @@ describe('createOrUpdateRelease', () => {
       nextRelease: 'v1.0.1',
     }
 
-    jest.spyOn(gh.rest.repos, 'generateReleaseNotes').mockResolvedValue(mockNotes)
     jest.spyOn(gh.rest.repos, 'createRelease').mockResolvedValue(mockResponse)
 
-    await createOrUpdateRelease(gh, inputs, releaseData)
+    const result = await createOrUpdateRelease(gh, inputs, releaseData, makeReleaseNotes(), resolveReleaseTarget(releaseData, 'abc123'))
 
-    expect(core.setOutput).toHaveBeenCalledWith('release-id', '2')
-    expect(core.setOutput).toHaveBeenCalledWith('release-url', 'https://github.com/lucacome/draft-release/releases/tag/v1.0.1')
+    expect(result).toEqual({
+      releaseId: '2',
+      releaseUrl: 'https://github.com/lucacome/draft-release/releases/tag/v1.0.1',
+    })
+  })
+})
+
+describe('selectReleaseToUpdate', () => {
+  it('prefers a same-tag draft over a same-tag published release on tag runs', () => {
+    const releases = [
+      {id: 4, tag_name: 'v1.0.1', target_commitish: 'main', draft: false},
+      {id: 5, tag_name: 'v1.0.1', target_commitish: 'main', draft: true},
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ] as any[]
+
+    const selected = selectReleaseToUpdate({releases, nextRelease: 'v1.0.1', isTag: true, branch: 'tag'})
+
+    expect(selected?.id).toBe(5)
+  })
+
+  it('matches the next release on the branch before falling back to another draft on the branch', () => {
+    const releases = [
+      {id: 20, tag_name: 'v2.0.5', target_commitish: 'main', draft: true, created_at: '2024-03-02T00:00:00Z'},
+      {id: 21, tag_name: 'v2.1.0', target_commitish: 'main', draft: true, created_at: '2024-03-01T00:00:00Z'},
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ] as any[]
+
+    const selected = selectReleaseToUpdate({releases, nextRelease: 'v2.1.0', isTag: false, branch: 'main'})
+
+    expect(selected?.id).toBe(21)
+  })
+
+  it('returns undefined when no draft targets the branch', () => {
+    const releases = [
+      {id: 10, tag_name: 'v2.0.5', target_commitish: 'release/2.x', draft: true},
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ] as any[]
+
+    const selected = selectReleaseToUpdate({releases, nextRelease: 'v2.1.0', isTag: false, branch: 'main'})
+
+    expect(selected).toBeUndefined()
+  })
+})
+
+describe('resolveReleaseTarget', () => {
+  it('resolves the target commitish from the matched release for tag runs and falls back to the context sha', () => {
+    const releases = [
+      {id: 5, tag_name: 'v1.2.3', target_commitish: 'main', draft: true},
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ] as any[]
+
+    expect(resolveReleaseTarget({releases, nextRelease: 'v1.2.3', isTag: true, branch: 'tag'}, 'abc123')).toEqual({
+      releaseToUpdate: releases[0],
+      targetCommitish: 'main',
+    })
+    expect(resolveReleaseTarget({releases: [], nextRelease: 'v1.2.3', isTag: true, branch: 'tag'}, 'abc123')).toEqual({
+      releaseToUpdate: undefined,
+      targetCommitish: 'abc123',
+    })
+  })
+
+  it('uses the branch as the target commitish for branch runs', () => {
+    const releases = [
+      {id: 20, tag_name: 'v2.0.5', target_commitish: 'main', draft: true},
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ] as any[]
+
+    expect(resolveReleaseTarget({releases, nextRelease: 'v2.1.0', isTag: false, branch: 'main'}, 'abc123')).toEqual({
+      releaseToUpdate: releases[0],
+      targetCommitish: 'main',
+    })
   })
 })

@@ -1,6 +1,6 @@
 import {promises as fsPromises} from 'fs'
 import * as yaml from 'js-yaml'
-import {Inputs} from './context.js'
+import type {Inputs} from './context.js'
 
 // yaml type definition for release.yml
 // changelog:
