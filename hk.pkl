@@ -5,7 +5,7 @@ import "hk:/Builtins.pkl"
 exclude = List("dist", "lib", "node_modules", ".agents", "*lock.json")
 
 local linters = new Mapping<String, Step> {
-  //["arbitre"] = Builtins.arbitre
+  ["arbitre"] = Builtins.arbitre
   ["check-case-conflict"] = Builtins.check_case_conflict
   ["check-symlinks"] = Builtins.check_symlinks
   ["destroyed-symlinks"] = Builtins.destroyed_symlinks
