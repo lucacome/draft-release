@@ -172,16 +172,29 @@ export async function run(): Promise<void> {
           targetCommitish: releaseData.branch,
           isTag: true,
         })
+        let canUpdateRelease = false
         if (releaseId !== '') {
-          await client.rest.repos.updateRelease({
+          const currentRelease = await client.rest.repos.getRelease({
             ...context.repo,
             release_id: Number(releaseId),
-            body: tagNotes.body,
           })
+          canUpdateRelease =
+            currentRelease.data.draft === true &&
+            currentRelease.data.tag_name === releaseData.nextRelease &&
+            currentRelease.data.body === notes.body
+          if (canUpdateRelease) {
+            await client.rest.repos.updateRelease({
+              ...context.repo,
+              release_id: Number(releaseId),
+              body: tagNotes.body,
+            })
+          }
         }
-        notes = tagNotes
-        releaseData.nextRelease = notes.nextVersion
-        setNotesOutputs()
+        if (canUpdateRelease) {
+          notes = tagNotes
+          releaseData.nextRelease = notes.nextVersion
+          setNotesOutputs()
+        }
       }
     }
   } catch (error) {

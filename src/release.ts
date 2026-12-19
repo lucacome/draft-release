@@ -113,18 +113,31 @@ export async function getRelease(client: ReturnType<typeof github.getOctokit>, i
     if (releaseInCurrent === undefined) {
       core.debug(`No release found for branch ${releaseResponse.branch}`)
 
-      // On tag reruns, use the nearest older release after the current tag in the newest-first list.
-      const currentTagIndex = isTag ? releases.findIndex((release) => release.tag_name === releaseResponse.nextRelease) : -1
-      const previousReleases = currentTagIndex === -1 ? releases : releases.slice(currentTagIndex + 1)
-      const latestNonDraft = previousReleases.find((release) => {
-        if (release.draft || release.tag_name === releaseResponse.nextRelease) {
-          return false
-        }
-        if (semver.valid(release.tag_name) && semver.valid(releaseResponse.nextRelease)) {
-          return semver.lt(release.tag_name, releaseResponse.nextRelease)
-        }
-        return true
-      })
+      const currentTag = releaseResponse.nextRelease
+      const currentSemver = isTag ? semver.valid(currentTag) : null
+
+      // For semver tag reruns, search the full list for a lower semver release before applying the date cutoff.
+      let latestNonDraft =
+        currentSemver !== null
+          ? releases.find((release) => {
+              if (release.draft || release.tag_name === currentTag) return false
+              const tagSemver = semver.valid(release.tag_name)
+              return tagSemver !== null && semver.lt(tagSemver, currentSemver)
+            })
+          : undefined
+
+      if (latestNonDraft === undefined) {
+        // Apply the date cutoff for non-semver tags, excluding the current tag and newer semver versions.
+        const currentTagIndex = isTag ? releases.findIndex((release) => release.tag_name === currentTag) : -1
+        const previousReleases = currentTagIndex === -1 ? releases : releases.slice(currentTagIndex + 1)
+        latestNonDraft = previousReleases.find((release) => {
+          if (release.draft || release.tag_name === currentTag) return false
+          if (currentSemver === null) return true
+          const tagSemver = semver.valid(release.tag_name)
+          return tagSemver === null || semver.lt(tagSemver, currentSemver)
+        })
+      }
+
       if (latestNonDraft === undefined) {
         return releaseResponse
       }

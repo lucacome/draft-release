@@ -493,11 +493,14 @@ describe('run', () => {
     const firstNotes = makeNotes()
     const tagNotes = makeNotes({body: 'tag reconciled body', header: undefined, footer: undefined})
     const updateRelease = jest.fn().mockResolvedValue({data: {id: 2, html_url: 'https://example.test/release'}})
+    const getReleaseById = jest.fn().mockResolvedValue({
+      data: {draft: true, tag_name: 'v1.1.0', body: 'rendered body'},
+    })
 
     const client = {
       rest: {
         git: {getRef: githubfix.getRef, listMatchingRefs: githubfix.listMatchingRefs},
-        repos: {updateRelease},
+        repos: {updateRelease, getRelease: getReleaseById},
       },
     } as unknown as ReturnType<typeof githubfix.getOctokit>
     jest.mocked(githubfix.getOctokit).mockReturnValueOnce(client)
@@ -516,6 +519,7 @@ describe('run', () => {
       targetCommitish: 'main',
       isTag: true,
     })
+    expect(getReleaseById).toHaveBeenCalledWith({owner: 'monalisa', repo: 'helloworld', release_id: 2})
     expect(updateRelease).toHaveBeenCalledWith({
       owner: 'monalisa',
       repo: 'helloworld',
@@ -524,6 +528,35 @@ describe('run', () => {
     })
     expect(core.setOutput).toHaveBeenCalledWith('release-notes', 'tag reconciled body')
     expect(core.setOutput).toHaveBeenCalledWith('release-sections', JSON.stringify(tagNotes.sections))
+  })
+
+  it('should not overwrite a release that was published or reused before reconciliation', async () => {
+    const firstNotes = makeNotes()
+    const tagNotes = makeNotes({body: 'tag reconciled body', header: undefined, footer: undefined})
+    const updateRelease = jest.fn()
+    const getReleaseById = jest.fn().mockResolvedValue({
+      data: {draft: false, tag_name: 'v1.1.0', body: 'rendered body'},
+    })
+    const client = {
+      rest: {
+        git: {getRef: githubfix.getRef, listMatchingRefs: githubfix.listMatchingRefs},
+        repos: {updateRelease, getRelease: getReleaseById},
+      },
+    } as unknown as ReturnType<typeof githubfix.getOctokit>
+    jest.mocked(githubfix.getOctokit).mockReturnValueOnce(client)
+    jest
+      .mocked(githubfix.listMatchingRefs)
+      .mockResolvedValueOnce({data: []})
+      .mockResolvedValueOnce({data: []})
+      .mockResolvedValueOnce({data: [{ref: 'refs/tags/v1.1.0'}]})
+    jest.mocked(generateReleaseNotes).mockResolvedValueOnce(firstNotes).mockResolvedValueOnce(tagNotes)
+
+    await run()
+
+    expect(getReleaseById).toHaveBeenCalledWith({owner: 'monalisa', repo: 'helloworld', release_id: 2})
+    expect(updateRelease).not.toHaveBeenCalled()
+    expect(core.setOutput).toHaveBeenCalledWith('release-notes', 'rendered body')
+    expect(core.setFailed).not.toHaveBeenCalled()
   })
 
   it('should set release outputs before reconciliation fails', async () => {

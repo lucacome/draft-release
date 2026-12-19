@@ -317,6 +317,47 @@ describe('getRelease', () => {
     expect(releaseData.latestRelease).toBe('v1.0.0')
   })
 
+  it('should select a lower semver release even when its created_at is later than the current tag', async () => {
+    jest.mocked(getContext).mockResolvedValue({
+      ...githubfix.context,
+      ref: 'refs/tags/v1.2.0',
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mockResponse: any = {
+      headers: {},
+      status: 200,
+      data: [
+        {
+          tag_name: 'v1.0.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-03T00:00:00Z',
+        },
+        {
+          tag_name: 'v1.2.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-01T00:00:00Z',
+        },
+        {
+          tag_name: 'v1.3.0',
+          target_commitish: 'main',
+          draft: false,
+          created_at: '2024-03-04T00:00:00Z',
+        },
+      ],
+    }
+
+    jest.spyOn(gh.rest.repos, 'listReleases').mockResolvedValue(mockResponse)
+
+    const releaseData = await getRelease(gh, workflowInputs)
+
+    expect(releaseData.nextRelease).toBe('v1.2.0')
+    expect(releaseData.latestRelease).toBe('v1.0.0')
+  })
+
   it('should select the latest older release when releasing an older tag for the first time', async () => {
     jest.mocked(getContext).mockResolvedValue({
       ...githubfix.context,

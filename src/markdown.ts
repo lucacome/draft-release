@@ -570,10 +570,10 @@ const prereleaseRanks: Record<string, number> = {
   b: 2,
   pre: 3,
   preview: 3,
-  rc: 4,
-  c: 4,
+  rc: 3,
+  c: 3,
 }
-const finalReleaseRank = 5
+const finalReleaseRank = 4
 
 interface NumericVersion {
   parts: number[]

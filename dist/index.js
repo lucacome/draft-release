@@ -50666,18 +50666,30 @@ async function getRelease(client, inputs) {
             : releases.find((release) => !release.draft && release.target_commitish === releaseResponse.branch);
         if (releaseInCurrent === undefined) {
             debug(`No release found for branch ${releaseResponse.branch}`);
-            // On tag reruns, use the nearest older release after the current tag in the newest-first list.
-            const currentTagIndex = isTag ? releases.findIndex((release) => release.tag_name === releaseResponse.nextRelease) : -1;
-            const previousReleases = currentTagIndex === -1 ? releases : releases.slice(currentTagIndex + 1);
-            const latestNonDraft = previousReleases.find((release) => {
-                if (release.draft || release.tag_name === releaseResponse.nextRelease) {
-                    return false;
-                }
-                if (semverExports.valid(release.tag_name) && semverExports.valid(releaseResponse.nextRelease)) {
-                    return semverExports.lt(release.tag_name, releaseResponse.nextRelease);
-                }
-                return true;
-            });
+            const currentTag = releaseResponse.nextRelease;
+            const currentSemver = isTag ? semverExports.valid(currentTag) : null;
+            // For semver tag reruns, search the full list for a lower semver release before applying the date cutoff.
+            let latestNonDraft = currentSemver !== null
+                ? releases.find((release) => {
+                    if (release.draft || release.tag_name === currentTag)
+                        return false;
+                    const tagSemver = semverExports.valid(release.tag_name);
+                    return tagSemver !== null && semverExports.lt(tagSemver, currentSemver);
+                })
+                : undefined;
+            if (latestNonDraft === undefined) {
+                // Apply the date cutoff for non-semver tags, excluding the current tag and newer semver versions.
+                const currentTagIndex = isTag ? releases.findIndex((release) => release.tag_name === currentTag) : -1;
+                const previousReleases = currentTagIndex === -1 ? releases : releases.slice(currentTagIndex + 1);
+                latestNonDraft = previousReleases.find((release) => {
+                    if (release.draft || release.tag_name === currentTag)
+                        return false;
+                    if (currentSemver === null)
+                        return true;
+                    const tagSemver = semverExports.valid(release.tag_name);
+                    return tagSemver === null || semverExports.lt(tagSemver, currentSemver);
+                });
+            }
             if (latestNonDraft === undefined) {
                 return releaseResponse;
             }
@@ -54012,10 +54024,10 @@ const prereleaseRanks = {
     b: 2,
     pre: 3,
     preview: 3,
-    rc: 4,
-    c: 4,
+    rc: 3,
+    c: 3,
 };
-const finalReleaseRank = 5;
+const finalReleaseRank = 4;
 function parseNumericVersion(version) {
     const match = version.trim().match(prereleasePattern);
     if (!match) {
@@ -54367,16 +54379,29 @@ async function run() {
                     targetCommitish: releaseData.branch,
                     isTag: true,
                 });
+                let canUpdateRelease = false;
                 if (releaseId !== '') {
-                    await client.rest.repos.updateRelease({
+                    const currentRelease = await client.rest.repos.getRelease({
                         ...context.repo,
                         release_id: Number(releaseId),
-                        body: tagNotes.body,
                     });
+                    canUpdateRelease =
+                        currentRelease.data.draft === true &&
+                            currentRelease.data.tag_name === releaseData.nextRelease &&
+                            currentRelease.data.body === notes.body;
+                    if (canUpdateRelease) {
+                        await client.rest.repos.updateRelease({
+                            ...context.repo,
+                            release_id: Number(releaseId),
+                            body: tagNotes.body,
+                        });
+                    }
                 }
-                notes = tagNotes;
-                releaseData.nextRelease = notes.nextVersion;
-                setNotesOutputs();
+                if (canUpdateRelease) {
+                    notes = tagNotes;
+                    releaseData.nextRelease = notes.nextVersion;
+                    setNotesOutputs();
+                }
             }
         }
     }
