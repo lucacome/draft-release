@@ -151,7 +151,7 @@ rumdl check "**/*.md"           # Markdown lint; config in .markdownlint-cli2.ya
 
 - The shared hk config from `lucacome/common` defines the common linters (including `rumdl`,
   `typos`, `ryl`, and `arbitre`) and whitelists `arbitre` for `typos`. Add repo-specific
-  words to `.typos.toml` if needed.
+  words in a repo `.typos.toml` if needed; typos merges it with the shared config.
 - Prettier scope differs by entry point: `yarn lint`/`yarn format` only target `**/*.ts`,
   while hk's prettier step also checks `.js`/`.mjs` config files (for example
   `eslint.config.mjs` and `jest.config.js`). `.prettierignore` excludes `dist/`, `lib/`,
@@ -168,7 +168,7 @@ yarn all
 # Expands to: yarn format && yarn test && yarn build
 ```
 
-This only formats TypeScript; it does not run the repo-wide linters.
+This formats TypeScript and runs repo-wide ESLint; it does not run the repo-wide hk linters.
 
 ---
 
@@ -291,6 +291,8 @@ built), and `core.debug()` for recoverable/expected failures (e.g. version compa
 fallback):
 
 ```ts
+try {
+  // compare versions
 } catch (err) {
   core.debug(`Version comparison error: ${err}`)
   return fallbackValue
@@ -339,8 +341,9 @@ Use optional chaining defensively for API responses: `response?.data?.html_url`.
 ### Mock Setup
 
 Jest ESM requires `jest.unstable_mockModule()` to be called **before** importing the
-modules that depend on the mocked modules. All mocked dependencies live in
-`__fixtures__/`. A typical mocked test looks like this:
+modules that depend on the mocked modules. Mock implementations commonly live in
+`__fixtures__/`, but tests may also mock local modules directly. A typical mocked test
+looks like this:
 
 ```ts
 import {jest, describe, expect, it, beforeEach} from '@jest/globals'
