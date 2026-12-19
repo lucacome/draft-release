@@ -3,14 +3,13 @@
 "npm:eslint" = "10.17.0"
 "npm:knip" = "6.56.2"
 "npm:sort-package-json" = "4.1.0"
-"pipx:codespell" = "2.4.3"
 arbitre = "3.0.0"
 betterleaks = "2.0.3"
 editorconfig-checker = "4.1.0"
 hk = "2.18.0"
-markdownlint-cli2 = "0.25.0"
 pkl = "0.33.2"
 prettier = "3.10.3"
+rumdl = "0.4.2"
 typos = "1.53.0"
 
 [tasks.install]
@@ -40,6 +39,10 @@ run = "git diff --exit-code"
 [settings]
 idiomatic_version_file_enable_tools = ["node", "yarn"]
 experimental = true
+
+[settings.skills]
+auto_sync = true
+prune = true
 
 [deps.yarn]
 auto = true
