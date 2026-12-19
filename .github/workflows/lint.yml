@@ -28,7 +28,7 @@ jobs:
       - name: Mise
         uses: jdx/mise-action@v5.6.2
         with:
-          version: v2026.12.12
+          version: v2026.12.14
 
       - name: Install dependencies
         run: |
