@@ -51,8 +51,11 @@ Read it as in **Read an issue** above.
 Used by `/wayfinder`. The **map** is a single issue with **child** issues as tickets.
 
 - **Map**: a single issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body. `gh issue create --label wayfinder:map`.
+
 - **Child ticket**: an issue linked to the map as a GitHub sub-issue (see **Make an issue a sub-issue of a parent**). Where sub-issues aren't enabled, add the child to a task list in the map body and put `Part of #<map>` at the top of the child body. Labels: `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once a claim is confirmed, the ticket is assigned to the driving dev.
+
 - **Blocking**: see **Blocking** under Conventions.
+
 - **Frontier query**: list the map's open sub-issues with no open blocker, in map order. Assigned issues stay in the query so stale claims do not strand them; **Eligibility** decides whether each candidate is claimable. Try candidates in order, winning each one through **Claim** before starting work. This query filters native open blockers; the loop then checks any fallback `Blocked by: #<n>` line in a candidate's body and emits it only when every referenced issue is closed:
 
   ```bash
@@ -82,12 +85,14 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
   ```
 
   Without sub-issues, read the children from the map's task list instead.
+
 - **Eligibility**: After the frontier query and again immediately before writing a claim marker, assigning yourself, or starting work,
   re-read the ticket's live state, assignees, claim comments, and both blocker sources. Skip the candidate if it is closed, has an open native
   or `Blocked by:` blocker, or another session holds an active claim. Skip assigned tickets unless this session holds the confirmed active
   claim for that ticket or the assignment is an abandoned assignment whose claim expired and no active claim remains (eligible for recovery
   under **Claim**). Skip manual assignments with no claim marker and assignments held under another session's active claim. Once confirmed,
   this session may assign itself, start work, and resolve while assigned to `@me` (replacing a stale assignee first).
+
 - **Claim**: Treat claim comments as a serialized log ordered by numeric comment ID. Generate a unique session ID once per session (e.g.
   `uuidgen`) and post a timestamped marker as the session's first write:
   `gh issue comment <child-url> --body "Claimed by session <session-id> at <ISO-8601-UTC>"`.
@@ -104,6 +109,7 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
   Once confirmed and still current, assign yourself with `gh issue edit <child-url> --add-assignee @me`. Recover an abandoned assignment
   only when its claim is expired and no active claim remains: win a fresh claim first, then replace the stale assignee with `@me`
   (removing the old assignee if different).
+
 - **Resolve**: Re-read ticket state and claim ownership immediately before each write; proceed only if this session still holds the earliest
   active claim, otherwise stop without commenting, closing, or updating the map.
   Post the answer with `gh issue comment <child-url> --body "<answer>"`, add the context pointer (gist + link) under the map's

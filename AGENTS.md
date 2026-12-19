@@ -6,47 +6,56 @@ This file provides guidance for agentic coding agents working in this repository
 
 > **Self-maintenance rule:** After completing any change to the codebase, always review
 > and update this file (`AGENTS.md`) if the change affects project structure, commands,
-> inputs/outputs, dependencies, coding conventions, testing patterns, or pre-commit
-> hooks / lint config (`hk.pkl`, `.mise.toml`) documented here.
-> **README rule:** After any change to action inputs or outputs (in `action.yml` or
-> `src/context.ts`), always update the inputs/outputs tables in `README.md` to match.
+> inputs/outputs, dependencies, coding conventions, testing patterns, tool versions, or
+> pre-commit hooks / lint config (`hk.pkl`, `.mise.toml`, and the other lint configs).
+> **README rule:** After any change to action inputs or outputs (declared in `action.yml`,
+> parsed in `src/context.ts`, or set via `core.setOutput` in `src/main.ts`, `src/release.ts`,
+> and `src/notes.ts`), always update the inputs/outputs tables in `README.md` to match.
 
 ---
 
 ## Project Structure
 
 ```bash
-src/              # TypeScript source (entry: index.ts → main.ts)
-__tests__/        # Jest test files (<module>.test.ts)
-__fixtures__/     # ESM-compatible mock modules for tests
-dist/             # Compiled Rollup bundle (committed, do not edit manually)
-lib/              # tsc output from manual type-checks (gitignored, not used at runtime)
-.github/          # Workflows, release category config, arbitre config
-docs/agents/      # Agent skill configuration (issue tracker, domain docs)
-GLOSSARY.md       # Domain glossary
-action.yml        # GitHub Action definition
-rollup.config.ts  # Bundler config (ES module output)
-eslint.config.mjs # ESLint flat config
-tsconfig.json     # TypeScript compiler options
-jest.config.js    # Jest config (ts-jest, ESM, coverage thresholds)
-knip.json         # knip dead-code config (ignores __fixtures__)
-hk.pkl            # hk hook runner config (pre-commit, check, fix)
-.ryl.toml         # YAML lint/format config (used by ryl)
-.markdownlint-cli2.yaml # Markdown lint config
-.editorconfig     # Editor conventions (lines, indentation, whitespace)
+src/                      # TypeScript source (entry: index.ts → main.ts)
+__tests__/                # Jest test files (<module>.test.ts)
+__fixtures__/             # ESM-compatible mock modules for tests
+dist/index.js             # Compiled Rollup bundle (committed, do not edit manually)
+.github/                  # Workflows, release category config, arbitre, labeler, codeql configs
+docs/agents/              # Agent docs: issue tracker and domain docs
+.agents/skills/           # Agent skill definitions (tracked skills pinned by skills-lock.json)
+skills-lock.json          # Lockfile for agent skills
+GLOSSARY.md               # Domain glossary
+action.yml                # GitHub Action definition (inputs, outputs, runtime)
+rollup.config.ts          # Bundler config (single-file ESM output, bundles all dependencies)
+eslint.config.mjs         # ESLint flat config
+tsconfig.json             # TypeScript compiler options
+jest.config.js            # Jest config (ts-jest, ESM, coverage thresholds)
+knip.json                 # knip dead-code config (ignores __fixtures__)
+hk.pkl                    # hk hook runner config (amends shared config in lucacome/common)
+.mise.toml                # mise tool versions, tasks, and settings (including skill sync)
+.ryl.toml                 # YAML lint/format config (used by ryl)
+.markdownlint-cli2.yaml   # Markdown lint config (read by rumdl)
+.prettierrc.json          # Prettier config (.prettierignore lists ignored paths/types)
+.editorconfig             # Editor conventions (lines, indentation, whitespace)
+.nvmrc                    # Pinned Node.js version
 ```
+
+`lib/` is ignored by tooling (`.gitignore`, `.prettierignore`, `hk.pkl`, ESLint) as a
+legacy path, but no build step creates it. `tsconfig.json` emits to `./dist`, so never run
+`tsc` without `--noEmit` (see Commands).
 
 Source modules in `src/`:
 
 | File | Responsibility |
 | --- | --- |
-| `index.ts` | Entrypoint — calls `run()` |
-| `main.ts` | Orchestration — wires all modules together |
-| `context.ts` | Parses action inputs into `Inputs` interface |
-| `release.ts` | GitHub API calls: list/create/update releases |
-| `notes.ts` | Release note generation, grouping, collapsing |
-| `version.ts` | SemVer bump calculation |
-| `category.ts` | Reads `.github/release.yml` for PR label categories |
+| `index.ts` | Entrypoint — imports and calls `run()`; excluded from coverage with `/* istanbul ignore next */` |
+| `main.ts` | Orchestration — wires inputs, workflow context, release lookup, notes/version, and outputs |
+| `context.ts` | Parses action inputs into `Inputs`; resolves `workflow` or memoized `git` context |
+| `release.ts` | GitHub API calls: list releases, create/update release, set release outputs |
+| `notes.ts` | Release note generation, section splitting/rebuilding, grouping/collapsing, prefix removal, header/footer templates |
+| `version.ts` | SemVer bump calculation from parsed notes and configured labels |
+| `category.ts` | Reads categories from the configured release YAML; `exclude.labels` is not applied yet |
 
 ---
 
@@ -56,22 +65,46 @@ Source modules in `src/`:
 
 ```bash
 yarn install
-# or: mise run install  (alias: mise i)
+# or: mise run install  (task alias: mise run i)
 ```
+
+Note: `mise install` installs the mise-managed tools, while `mise run install` runs
+`yarn install`.
 
 ### Build (required after source changes)
 
 ```bash
 yarn build
-# or: mise run build  (alias: mise run b)
+# or: mise run build  (task alias: mise run b)
 ```
 
-### Run all tests
+`yarn build` deletes `./dist` and builds the single-file bundle `dist/index.js`.
+
+### Type-check
+
+```bash
+npx tsc --noEmit
+```
+
+`tsconfig.json` includes only `src/`; tests and fixtures are excluded from `tsc` but are
+still type-aware in ESLint. Do not run `tsc` without `--noEmit`, because `outDir` is
+`./dist` and emitting there would pollute the committed bundle.
+
+### Run tests
 
 ```bash
 yarn test
 # Expands to: NODE_OPTIONS=--experimental-vm-modules NODE_NO_WARNINGS=1 npx jest
+
+yarn test --coverage
+# Same with --coverage (needed to enforce the coverage thresholds)
 ```
+
+> **Note:** `--experimental-vm-modules` is mandatory because the project uses
+> `"type": "module"` and Jest requires this flag for ESM support.
+>
+> Coverage thresholds (80% lines / 70% branches) are only enforced when Jest collects
+> coverage; plain `yarn test` does not check them.
 
 ### Run a single test file
 
@@ -85,45 +118,48 @@ NODE_OPTIONS=--experimental-vm-modules NODE_NO_WARNINGS=1 npx jest __tests__/not
 NODE_OPTIONS=--experimental-vm-modules NODE_NO_WARNINGS=1 npx jest --testNamePattern "groups renovate dependency"
 ```
 
-### Lint TypeScript (check only)
+### Lint and format
+
+TypeScript-only scripts (`yarn`):
 
 ```bash
 yarn lint
-# Runs: prettier --check && eslint --max-warnings=0
-# or: mise run lint  (alias: mise run l)  — runs hk check --all
-```
+# Runs: prettier --check "./**/*.ts" && eslint --max-warnings=0 .
 
-### Format TypeScript (auto-fix)
-
-```bash
 yarn format
-# Runs: prettier --write && eslint --fix
-# or: mise run format  (alias: mise run fmt)  — runs hk fix --all
+# Runs: prettier --write "./**/*.ts" && eslint --fix .
 ```
 
-### Lint YAML files
+Repo-wide via `hk` (`mise`), which is what CI checks:
 
 ```bash
-ryl check .
-# Config: .ryl.toml (120-char line limit with .github/ exempt, honors .gitignore,
-# double-quoted strings)
-# To auto-fix: ryl --fix .
+mise run lint
+# Runs: hk check --all (linters only) — no fixes, checks all repo files
+# Task alias: mise run l
+
+mise run format
+# Runs: hk fix --all (linters only) — auto-fixes files
+# Task alias: mise run fmt
 ```
 
-### Lint Markdown files
+Individual linters:
 
 ```bash
-markdownlint-cli2 "**/*.md"
-# Config: .markdownlint-cli2.yaml (ignores .github/**, node_modules/**, .agents/**)
-# To auto-fix: markdownlint-cli2 --fix "**/*.md"
+ryl check .                     # YAML lint; auto-fix with: ryl --fix .
+rumdl check "**/*.md"           # Markdown lint; config in .markdownlint-cli2.yaml
 ```
 
-### Spell check
-
-```bash
-codespell --ignore-words-list=commitish,arbitre --quiet-level=7 --skip=./dist/**,./lib/**,./node_modules/**
-# Note: "commitish" is intentionally ignored (it is a real Git term), as is "arbitre"
-```
+- The shared hk config from `lucacome/common` defines the common linters (including `rumdl`,
+  `typos`, `ryl`, and `arbitre`) and whitelists `arbitre` for `typos`. Add repo-specific
+  words in a repo `.typos.toml` if needed; typos merges it with the shared config.
+- Prettier scope differs by entry point: `yarn lint`/`yarn format` only target `**/*.ts`,
+  while hk's prettier step also checks `.js`/`.mjs` config files (for example
+  `eslint.config.mjs` and `jest.config.js`). `.prettierignore` excludes `dist/`, `lib/`,
+  `node_modules/`, and JSON/YAML/Markdown; those formats are managed by ryl, rumdl, and jq.
+- Tool versions for `ryl`, `eslint`, `knip`, `sort-package-json`, `arbitre`,
+  `betterleaks`, `editorconfig-checker`, `hk`, `pkl`, `prettier`, `rumdl`, and `typos` are
+  managed via mise (`.mise.toml`). Run `mise install` to ensure they are available locally.
+  Node comes from `.nvmrc` via `idiomatic_version_file_enable_tools`.
 
 ### Build + test + format all at once
 
@@ -132,39 +168,30 @@ yarn all
 # Expands to: yarn format && yarn test && yarn build
 ```
 
-> **Note:** `--experimental-vm-modules` is mandatory because the project uses
-> `"type": "module"` and Jest requires this flag for ESM support.
->
-> **Note:** `yamllint` (via `ryl`), `markdownlint-cli2`, `codespell`, `typos`, `knip`, and `hk` are managed via
-> mise (`.mise.toml`). Run `mise install` to ensure they are available locally.
+This formats TypeScript and runs repo-wide ESLint; it does not run the repo-wide hk linters.
 
 ---
 
 ## Pre-commit Hooks (`hk`)
 
-The repository uses [`hk`](https://github.com/jdx/hk) (configured in `hk.pkl`) as the
-git pre-commit hook runner. Excluded paths: `dist`, `lib`, `node_modules`, `.agents`,
-`*lock.json`. On every commit (`fix = true`, `stash = "git"`) it runs, in order:
+The repository uses [`hk`](https://github.com/jdx/hk) as the git pre-commit hook runner.
+`hk.pkl` amends the shared config in `lucacome/common`, which defines the common linters,
+excluded paths (`dist`, `lib`, `node_modules`, `.agents`, `*lock.json`), and pre-commit
+checks; check `lucacome/common` for the shared list. This repo adds `eslint`, `knip`,
+`prettier` (depends on `eslint`), `sort-package-json`, a `check-json` override that excludes
+`package.json`, and the pre-commit `build` step.
 
-1. **build** — `mise run build` when any `**/*.ts`, `package.json`, `yarn.lock`,
-    `tsconfig.json`, or `rollup.config.ts` file is staged (`exclusive = true`). This keeps
-    `dist/` in sync automatically.
-2. **linters** (group) — prettier (runs after eslint via `depends`), eslint, knip,
-    YAML via `ryl` (`ryl` lint, plus `ryl_format`, `ryl_markdown`, `ryl_markdown_format`),
-    `arbitre` (Actions lint, config `.github/arbitre.yaml`), markdownlint
-    (`markdownlint-cli2`), codespell (ignores `commitish`, `arbitre`, skips `dist/**`, `lib/**`,
-    `node_modules/**`), typos, sort-package-json, pkl-lint (`pkl_format`), mise,
-    trailing-whitespace, end-of-file-fixer (`newlines`), fix-smart-quotes, mixed-line-ending,
-    check-json (`jq`, excludes `package.json`), check-symlinks, destroyed-symlinks,
-    editorconfig-checker, check-case-conflict
-3. **postlint** — `mise run postlint` (`git diff --exit-code`, `exclusive = true`) fails if
-    linters left uncommitted changes
-4. **precommit** (group) — betterleaks secret scan, detect-private-key, no-commit-to-branch,
-    check-added-large-files, check-merge-conflict
+On every commit (`fix = true`, `stash = "git"`) it runs, in order:
+
+1. **linters** (group) — shared hk linters plus repo-specific `eslint`, `knip`, `prettier`, and `sort-package-json`.
+2. **build** — `mise run build` when any `**/*.ts`, `package.json`, `yarn.lock`, `tsconfig.json`, or `rollup.config.ts` file is staged (`exclusive = true`). This keeps `dist/` in sync automatically.
+3. **postlint** — `mise run postlint` (`git diff --exit-code`, `exclusive = true`) fails if linters or build left uncommitted changes.
+4. **precommit** (group) — shared pre-commit checks: `betterleaks`, `detect-private-key`, `no-commit-to-branch`, `check-added-large-files`, `check-merge-conflict`.
 
 Run `mise run lint` (`hk check --all`) to replicate CI lint checks locally without
 committing, or `mise run format` (`hk fix --all`) to auto-fix. The `check` and `fix`
-hooks run only the `linters` group (no build/postlint/precommit steps).
+hooks run only the linters (no build/postlint/precommit steps). CI's lint workflow runs
+`mise run lint --no-progress --github-annotations` on every pull request.
 
 > **Note:** When changing `hk.pkl` or `.mise.toml` tasks, update this section and the
 > Commands section above to match so `AGENTS.md` stays in sync.
@@ -173,13 +200,14 @@ hooks run only the `linters` group (no build/postlint/precommit steps).
 
 ## TypeScript Configuration
 
-- Target: **ES2022**, module system: **NodeNext** (full ESM)
-- `strict: true`, `noImplicitAny: true`, `strictNullChecks: true`
-- `noUnusedLocals: true` — unused **local variables** are a compile error
-- `noUnusedParameters: false` — unused function parameters are **allowed**
-- `isolatedModules: true`
-- Source in `src/`; `__tests__/` and `__fixtures__/` are excluded from `tsc`
-  but included in the ESLint project service
+- Target/lib: **ES2022**; module and moduleResolution: **NodeNext** (full ESM)
+- `"type": "module"` in `package.json`
+- `strict: true` (includes `noImplicitAny` and `strictNullChecks`), `noUnusedLocals: true`,
+  `noUnusedParameters: false`, `isolatedModules: true`
+- `rootDir: ./src`, `outDir: ./dist`, `declaration: false`, `types: ["node"]`
+- Source in `src/`; `__tests__/` and `__fixtures__/` are excluded from `tsc` but included
+  in the ESLint project service via `allowDefaultProject` (`__tests__/*.ts`,
+  `__fixtures__/*.ts`, `eslint.config.mjs`, `jest.config.js`, `rollup.config.ts`)
 
 ---
 
@@ -194,7 +222,7 @@ hooks run only the `linters` group (no build/postlint/precommit steps).
 - **140-character** line width
 - **No spaces** inside object braces: `{key: value}` not `{ key: value }`
 - Arrow function parens always: `(x) => x`
-- Prettier only formats `.ts` files; JSON/YAML/Markdown are not Prettier-managed
+- Prettier scope and ignores are described under Lint and format above
 - EditorConfig enforces UTF-8, LF line endings, a final newline, and trimmed trailing
   whitespace for all files; 2-space indent for `.ts`, `.tsx`, `.js`, `.jsx`, `.json`,
   `.mjs`, `.md`, `.yml`, `.yaml`, and `.pkl` (the default indent is 4 spaces)
@@ -211,11 +239,17 @@ hooks run only the `linters` group (no build/postlint/precommit steps).
 
 - Group order (no blank lines between groups):
   1. `@actions/*` packages
-  2. Other third-party packages (`semver`, `handlebars`, `js-yaml`)
+  2. Other third-party packages (`@docker/actions-toolkit`, `@octokit/openapi-types`, `semver`, `handlebars`, `js-yaml`)
   3. Internal relative imports
+
 - Use **namespace imports** (`* as name`) for `@actions/*` and `semver`;
-  use **named imports** for internal modules
-- Use `import type` for type-only imports
+  use **named imports** for internal modules. `handlebars` uses a default import;
+  `@octokit/openapi-types` uses a named alias (`components as OctoOpenApiTypes`);
+  `@docker/actions-toolkit` uses named imports (`Util`, `Git`).
+
+- Prefer `import type` for type-only imports. Tests and fixtures follow this; some existing
+  `src/` files still import types as values, so new or modified code should use `import type`
+  when practical.
 
 ### Naming Conventions
 
@@ -226,14 +260,17 @@ hooks run only the `linters` group (no build/postlint/precommit steps).
 - **Fixture files:** `<packageName>.ts` — `github.ts`, `core.ts`
 - Boolean action inputs use descriptive names without `is` prefix: `dryRun`, `publish`,
   `groupDependencies`, `removeConventionalPrefixes`
+- `camelcase` ESLint rule is disabled — snake_case from GitHub API responses is acceptable
 
 ### Types
 
 - Prefer explicit interface/type declarations over inline types in function signatures
-- Use non-null assertion (`!`) only when type narrowing already guarantees non-null
+- Use non-null assertion (`!`) only when non-null is guaranteed (including by preceding
+  `Map.has` logic); prefer narrowing or explicit checks otherwise
 - Avoid `any`; if unavoidable in tests, add `// eslint-disable-next-line @typescript-eslint/no-explicit-any`
-- `camelcase` ESLint rule is disabled — snake_case from GitHub API responses is acceptable
-- Use `core.getInput()` for string inputs and `core.getBooleanInput()` for boolean inputs
+- Use `core.getInput()` for string inputs, `core.getBooleanInput()` for boolean inputs,
+  and `Util.getInputList()` for multi-line list inputs (e.g. `variables`); `collapse-after`
+  is parsed with `parseInt(..., 10)` in `src/context.ts`
 
 ### Error Handling
 
@@ -247,13 +284,15 @@ try {
 }
 ```
 
-Inner utility functions use `core.error()` for non-fatal errors and `core.debug()` for
-recoverable/expected errors:
+Only `Error` instances are reported to `core.setFailed()`; non-`Error` thrown values are
+currently ignored. Inner utility functions use `core.error()` for errors they report
+(`getRelease` logs and rethrows; `generateReleaseNotes` logs and returns whatever body was
+built), and `core.debug()` for recoverable/expected failures (e.g. version comparison
+fallback):
 
 ```ts
-} catch (e) {
-  core.error(`Error while generating release notes: ${e}`)
-}
+try {
+  // compare versions
 } catch (err) {
   core.debug(`Version comparison error: ${err}`)
   return fallbackValue
@@ -264,7 +303,10 @@ Use optional chaining defensively for API responses: `response?.data?.html_url`.
 
 ### Comments and Documentation
 
-- All exported public functions must have a **JSDoc comment** with `@param` and `@returns`:
+- Exported functions should have a JSDoc comment describing their purpose, with `@param`
+  for each parameter and `@returns` when returning a value. Some existing exports have
+  incomplete JSDoc; new or updated exported functions should follow the full convention.
+  Example:
 
   ```ts
   /**
@@ -276,18 +318,32 @@ Use optional chaining defensively for API responses: `response?.data?.html_url`.
   ```
 
 - Use `//` inline comments for non-obvious logic, regex explanations, and algorithmic phases
+
 - Use section comments for major phases in complex functions:
   `// First pass: gather update information`
+
 - Use `/* istanbul ignore next */` to exclude unreachable branches from coverage
 
 ---
 
 ## Testing Patterns
 
-### ESM Mock Setup
+### Jest / ESM Configuration
 
-Jest ESM requires `jest.unstable_mockModule()` called **before** any dynamic imports.
-All tests follow this structure:
+- `jest.config.js` uses ts-jest with `useESM: true`, `extensionsToTreatAsEsm: ['.ts']`,
+  `resolver: 'ts-jest-resolver'`, `testEnvironment: 'node'`, `clearMocks: true`, and
+  `testMatch: ['**/*.test.ts']`
+- Coverage thresholds are 80% lines / 70% branches globally; they only apply when Jest is
+  run with `--coverage`
+- `jest.config.js` is Prettier-formatted via hk; `eslint-plugin-jest` recommended rules
+  are enabled
+
+### Mock Setup
+
+Jest ESM requires `jest.unstable_mockModule()` to be called **before** importing the
+modules that depend on the mocked modules. Mock implementations commonly live in
+`__fixtures__/`, but tests may also mock local modules directly. A typical mocked test
+looks like this:
 
 ```ts
 import {jest, describe, expect, it, beforeEach} from '@jest/globals'
@@ -297,26 +353,30 @@ import type {MyType} from '../src/myModule.js'
 import * as githubfix from '../__fixtures__/github.js'
 import * as corefix from '../__fixtures__/core.js'
 
-// 2. Register mocks before dynamic imports
+// 2. Register mocks before dynamically importing dependent modules
 jest.unstable_mockModule('@actions/github', () => githubfix)
 jest.unstable_mockModule('@actions/core', () => corefix)
 
 // 3. Dynamically import after mocks are registered
 const github = await import('@actions/github')
+const core = await import('@actions/core')
 const {myFunction} = await import('../src/myModule.js')
 ```
+
+Tests that do not mock modules (e.g. `__tests__/category.test.ts`) can use normal static
+imports. Mock only the modules a test needs (e.g. `__tests__/version.test.ts` mocks only
+`../src/category.js`).
 
 ### Test Structure
 
 - `describe()` blocks group tests by exported function name
 - `it()` is used for all test cases (not `test()`)
-- Use `beforeEach()` to reset mock state: `jest.clearAllMocks()` (Jest also has
-  `clearMocks: true` configured globally)
-- `jest.config.js` uses ts-jest with `useESM: true` and enforces coverage thresholds of
-  80% lines / 70% branches globally
+- Mocks are cleared automatically before each test by `clearMocks: true`; existing tests
+  also call `jest.clearAllMocks()` in `beforeEach`, but new tests do not need to duplicate it
 - Use `jest.spyOn(gh.rest.repos, 'method').mockResolvedValue(mockResponse)` for API mocking
 - Large markdown fixture strings are defined at module scope and reused across test cases
-- Test data objects are typically defined inline per test (not shared fixtures)
+- Test data objects are typically defined inline per test (or as shared `Inputs` constants
+  like `baseInputs`/`workflowInputs` where convenient)
 
 ---
 
@@ -326,11 +386,16 @@ const {myFunction} = await import('../src/myModule.js')
 | --- | --- |
 | `@actions/core` | Inputs, outputs, logging (`core.info`, `core.setFailed`, etc.) |
 | `@actions/github` | Octokit GitHub API client and Action context |
-| `@docker/actions-toolkit` | `Util.getInputList` for multi-value inputs (e.g. `variables`) |
+| `@docker/actions-toolkit` | `Util.getInputList` for multi-value inputs (e.g. `variables`) and `Git.context()` for `context: git` |
 | `@octokit/openapi-types` | TypeScript types for GitHub API responses (e.g. `release` schema) |
+| `@types/semver` | TypeScript types for `semver` |
 | `semver` | Semantic version parsing and comparison |
 | `handlebars` | Template interpolation for header/footer strings |
-| `js-yaml` | Parses `.github/release.yml` for release categories (runtime dep, bundled by Rollup) |
+| `js-yaml` | Parses `.github/release.yml` for release categories |
+
+Rollup bundles **all** dependencies into the single committed `dist/index.js` output;
+there are no externals. Adding or changing dependencies can change the bundle, so rebuild
+with `yarn build`.
 
 ---
 
@@ -348,7 +413,7 @@ const {myFunction} = await import('../src/myModule.js')
 | `variables` | `''` | Newline-separated `KEY=VALUE` pairs for templates |
 | `collapse-after` | `0` | Collapse sections with more than N entries (0 = off) |
 | `group-dependencies` | `true` | Group dependency PRs by package name |
-| `remove-conventional-prefixes` | `false` | Strip `feat:`, `chore:`, etc. from dep PR titles |
+| `remove-conventional-prefixes` | `false` | Strip `feat:`, `chore:`, etc. from PR titles |
 | `publish` | `false` | Publish the release (remove draft flag) |
 | `config-path` | `.github/release.yml` | Path to release category config |
 | `context` | `workflow` | Context for deriving versions (`workflow` or `git`) |
@@ -367,36 +432,60 @@ const {myFunction} = await import('../src/myModule.js')
 | `release-header` | Rendered header string |
 | `release-footer` | Rendered footer string |
 
+Output ownership: `previous-version` and `version` are set in `src/main.ts`;
+`release-notes`, `release-id`, and `release-url` in `src/release.ts`; `release-header`,
+`release-footer`, and `release-sections` in `src/notes.ts`. `release-header` and
+`release-footer` are only set when the corresponding input is non-empty; `release-id` and
+`release-url` are empty in dry-run mode.
+
 ---
 
 ## Important Notes
 
-- **Run `mise run lint` after every change**, not only after TypeScript changes — the
-  `linters` group also covers Markdown, YAML, JSON, Pkl, symlinks, and whitespace, and CI
-  runs `mise run lint` on every pull request. The `pre-commit` hook only lints staged files
-  at commit time, so it is not a substitute during a working session.
+- **Run `mise run lint` after every change**, not only after TypeScript changes — the shared
+  hk linters also cover Markdown, YAML, JSON, Pkl, symlinks, and whitespace, and CI runs
+  `mise run lint` on every pull request. The `pre-commit` hook only lints staged files
+  at commit time, so it is not a substitute during a working session. Use
+  `mise run format` to auto-fix and inspect the diff.
 - **Always rebuild `dist/` after changing source files** — GitHub Actions runs the
-  committed `dist/index.js`, not the TypeScript sources directly. The pre-commit hook
-  does this automatically; when working without hooks run `yarn build` manually.
-- **Node.js** — the version is pinned in `.nvmrc`. `.mise.toml` reads it from that file
-  (`idiomatic_version_file_enable_tools`), CI installs it with `actions/setup-node` using
-  `node-version-file: .nvmrc`, and `action.yml` declares the runtime in `runs.using`. When
-  upgrading Node, keep `.nvmrc`, `runs.using`, and `engines` in `package.json` in sync.
-- **Yarn (Berry)** is the package manager; do not use `npm` or `pnpm`.
-- The `dist/` directory is committed and must be kept in sync with `src/`. CI has a
-  `check-dist` workflow that fails if `dist/` is out of date.
-- ESLint is configured with `--max-warnings=0` — all lint warnings are treated as errors.
-- `camelcase` lint rule is disabled to allow snake_case from GitHub API responses.
-- There are no `.cursor/rules/`, `.cursorrules`, or `.github/copilot-instructions.md` files.
+  committed `dist/index.js`, not the TypeScript sources directly. The pre-commit hook does
+  this automatically when relevant files are staged; when working without hooks run
+  `yarn build` manually. Never edit `dist/` by hand.
+- **Do not run `tsc` without `--noEmit`** — `tsconfig.json` has `outDir: "./dist"`; use
+  `npx tsc --noEmit` for type-checking.
+- **Node.js** — the version is pinned in `.nvmrc` (currently `24.24.0`). `.mise.toml` reads
+  it from that file (`idiomatic_version_file_enable_tools`), CI installs it with
+  `actions/setup-node` using `node-version-file: .nvmrc`, and `action.yml` declares the
+  runtime in `runs.using` (`node24`). `package.json` declares `engines.node` as
+  `>=24.21.0`. When upgrading Node, keep `.nvmrc`, `runs.using`, and `engines` in sync.
+- **Yarn (Berry)** is the package manager (`packageManager: yarn@4.19.0`); do not use `npm`
+  or `pnpm`.
+- The `dist/` directory is committed and must be kept in sync with `src/`. CI's
+  `check-dist` workflow rebuilds `dist/` and fails if it differs.
+- ESLint is configured with `--max-warnings=0` in the `yarn lint`/`yarn eslint` scripts —
+  all lint warnings are treated as errors.
+- `camelcase` ESLint rule is disabled to allow snake_case from GitHub API responses.
 
 ---
 
-## Agent skills
+## Agent docs and skills
 
 ### Issue tracker
 
-Issues live in GitHub Issues (`lucacome/draft-release`) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues live in GitHub Issues (`lucacome/draft-release`) via the `gh` CLI. See
+`docs/agents/issue-tracker.md`.
 
 ### Domain docs
 
-Single-context. See `docs/agents/domain.md`.
+Single-context. See `docs/agents/domain.md`. The domain vocabulary is in `GLOSSARY.md`;
+if `docs/adr/` is added, read relevant ADRs before changing the affected area.
+
+### Agent skills
+
+Tracked agent skills live in `.agents/skills/` and are pinned by `skills-lock.json`.
+`.mise.toml` enables mise skill sync (`auto_sync = true`, `prune = true`), which may create
+local skill links or manifest entries under `.agents/skills/` (such generated files are
+local and excluded from this checkout).
+
+This project uses mise for its tools, environment variables and tasks. Run `mise status`
+before adding a version manager, an `.envrc`, or a Makefile target.
