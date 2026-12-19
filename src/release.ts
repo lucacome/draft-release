@@ -1,5 +1,6 @@
 import * as github from '@actions/github'
 import * as core from '@actions/core'
+import * as semver from 'semver'
 import type {components as OctoOpenApiTypes} from '@octokit/openapi-types'
 import {getContext} from './context.js'
 import type {Inputs} from './context.js'
@@ -115,7 +116,15 @@ export async function getRelease(client: ReturnType<typeof github.getOctokit>, i
       // On tag reruns, use the nearest older release after the current tag in the newest-first list.
       const currentTagIndex = isTag ? releases.findIndex((release) => release.tag_name === releaseResponse.nextRelease) : -1
       const previousReleases = currentTagIndex === -1 ? releases : releases.slice(currentTagIndex + 1)
-      const latestNonDraft = previousReleases.find((release) => !release.draft && release.tag_name !== releaseResponse.nextRelease)
+      const latestNonDraft = previousReleases.find((release) => {
+        if (release.draft || release.tag_name === releaseResponse.nextRelease) {
+          return false
+        }
+        if (semver.valid(release.tag_name) && semver.valid(releaseResponse.nextRelease)) {
+          return semver.lt(release.tag_name, releaseResponse.nextRelease)
+        }
+        return true
+      })
       if (latestNonDraft === undefined) {
         return releaseResponse
       }

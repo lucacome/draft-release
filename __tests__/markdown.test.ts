@@ -1,15 +1,15 @@
 import {describe, expect, it} from '@jest/globals'
-import {groupDependencyUpdates, removeConventionalPrefixes, splitMarkdownSections} from '../src/markdown.js'
+import {groupDependencyUpdates, parseMarkdownSections, removeConventionalPrefixes} from '../src/markdown.js'
 import {markdown} from '../__fixtures__/markdown.js'
 
-describe('splitMarkdownSections', () => {
+describe('parseMarkdownSections', () => {
   it('matches headings exactly and ignores trailing whitespace', () => {
     const categories = [
       {title: 'Fix', labels: ['fix']},
       {title: 'Bug Fixes', labels: ['bug']},
     ]
 
-    const result = splitMarkdownSections('### Fixes\n* Wrong\n### Bug Fixes   \n* Right', categories)
+    const result = parseMarkdownSections('### Fixes\n* Wrong\n### Bug Fixes   \n* Right', categories).sections
 
     expect(result).toEqual({fix: [], bug: ['* Right']})
   })
@@ -93,7 +93,7 @@ describe('splitMarkdownSections', () => {
         labels: ['change'],
       },
     ]
-    const result = splitMarkdownSections(markdown, categories)
+    const result = parseMarkdownSections(markdown, categories).sections
     expect(result).toEqual(expectedOutput)
   })
 })

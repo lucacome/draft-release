@@ -212,22 +212,6 @@ export function parseMarkdownSections(markdown: string, categories: Category[]):
 }
 
 /**
- * Splits a markdown string into categorized sections using header and bullet list markers.
- *
- * The function parses the markdown content line by line to detect section headers marked with "### ".
- * When a header matches a category's title, it assigns subsequent bullet list items (lines starting with "* ")
- * to the corresponding section using the first label of the matching category. Empty lines are skipped, and
- * lines that do not match the expected patterns reset the current category.
- *
- * @param markdown - The markdown content to be parsed.
- * @param categories - An array of category definitions, each with a title and associated labels used for mapping sections.
- * @returns An object mapping category labels to arrays of markdown bullet list items.
- */
-export function splitMarkdownSections(markdown: string, categories: Category[]): SectionData {
-  return parseMarkdownSections(markdown, categories).sections
-}
-
-/**
  * Removes conventional commit prefixes from release note entries.
  *
  * @param sections - Parsed release note sections categorized by type

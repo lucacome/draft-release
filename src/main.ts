@@ -65,14 +65,14 @@ export async function run(): Promise<void> {
     let target: ReleaseTarget
     let notesAreForExistingTag = false
     if (!releaseData.isTag) {
-      const resolveTargetAndCheckTag = async (): Promise<boolean> => {
-        target = resolveReleaseTarget(releaseData, context.sha)
+      const resolveTargetAndCheckTag = async (): Promise<{target: ReleaseTarget; hasExactTag: boolean}> => {
+        const resolvedTarget = resolveReleaseTarget(releaseData, context.sha)
         let existingTagRefs = await client.rest.git.listMatchingRefs({
           ...context.repo,
           ref: `tags/${releaseData.nextRelease}`,
         })
         const hasExactTag = (): boolean => existingTagRefs.data.some((ref) => ref.ref === `refs/tags/${releaseData.nextRelease}`)
-        if (!inputs.dryRun && target.releaseToUpdate?.tag_name !== releaseData.nextRelease) {
+        if (!inputs.dryRun && resolvedTarget.releaseToUpdate?.tag_name !== releaseData.nextRelease) {
           const publishedRelease = releaseData.releases.find((release) => !release.draft && release.tag_name === releaseData.nextRelease)
           if (publishedRelease !== undefined) {
             throw new Error(
@@ -87,7 +87,7 @@ export async function run(): Promise<void> {
             ref: `tags/${releaseData.nextRelease}`,
           })
         }
-        return hasExactTag()
+        return {target: resolvedTarget, hasExactTag: hasExactTag()}
       }
 
       // Branch run: the notes determine the version bump before the next tag exists.
@@ -100,7 +100,9 @@ export async function run(): Promise<void> {
         isTag: false,
       })
       releaseData.nextRelease = notes.nextVersion
-      let hasExactTag = await resolveTargetAndCheckTag()
+      const initialResolution = await resolveTargetAndCheckTag()
+      target = initialResolution.target
+      let hasExactTag = initialResolution.hasExactTag
 
       if (!hasExactTag && (await getBranchHeadSha(client, context.repo, releaseData.branch)) !== initialBranchSha) {
         const previousNextRelease = releaseData.nextRelease
@@ -114,9 +116,9 @@ export async function run(): Promise<void> {
         releaseData.nextRelease = notes.nextVersion
         if (releaseData.nextRelease !== previousNextRelease) {
           // The version changed: repeat target selection, tag, and published-release checks for the new version.
-          hasExactTag = await resolveTargetAndCheckTag()
-        } else {
-          target = resolveReleaseTarget(releaseData, context.sha)
+          const refreshedResolution = await resolveTargetAndCheckTag()
+          target = refreshedResolution.target
+          hasExactTag = refreshedResolution.hasExactTag
         }
       }
 

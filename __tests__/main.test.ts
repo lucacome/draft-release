@@ -396,6 +396,30 @@ describe('run', () => {
     )
   })
 
+  it('should refresh notes without resolving the target again when the branch advances but the version stays the same', async () => {
+    const inputs = makeInputs()
+    const firstNotes = makeNotes()
+    const refreshedNotes = makeNotes({body: 'refreshed same-version body'})
+    jest
+      .mocked(githubfix.getRef)
+      .mockResolvedValueOnce({data: {object: {sha: 'abc123'}}})
+      .mockResolvedValueOnce({data: {object: {sha: 'def456'}}})
+    jest.mocked(generateReleaseNotes).mockResolvedValueOnce(firstNotes).mockResolvedValueOnce(refreshedNotes)
+
+    await run()
+
+    expect(resolveReleaseTarget).toHaveBeenCalledTimes(1)
+    expect(generateReleaseNotes).toHaveBeenCalledTimes(2)
+    expect(core.setOutput).toHaveBeenCalledWith('release-notes', 'refreshed same-version body')
+    expect(createOrUpdateRelease).toHaveBeenCalledWith(
+      expect.anything(),
+      inputs,
+      expect.objectContaining({nextRelease: 'v1.1.0'}),
+      refreshedNotes,
+      {releaseToUpdate: undefined, targetCommitish: 'main'},
+    )
+  })
+
   it('should repeat tag checks when the refreshed branch version changes', async () => {
     const inputs = makeInputs()
     const firstNotes = makeNotes()
