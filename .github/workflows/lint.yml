@@ -74,8 +74,8 @@ jobs:
             exit 1
           fi
 
-  jactionlint:
-    name: jactionlint
+  arbitre:
+    name: arbitre
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -86,7 +86,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Lint Actions
+      - name: Run Arbitre
         uses: jdx/arbitre@v3.1.0
         with:
           advanced-security: true
