@@ -16377,15 +16377,15 @@ function requireRedirect () {
 	return redirect;
 }
 
-var retry;
+var retry$1;
 var hasRequiredRetry;
 
 function requireRetry () {
-	if (hasRequiredRetry) return retry;
+	if (hasRequiredRetry) return retry$1;
 	hasRequiredRetry = 1;
 	const RetryHandler = requireRetryHandler();
 
-	retry = globalOpts => {
+	retry$1 = globalOpts => {
 	  return dispatch => {
 	    return function retryInterceptor (opts, handler) {
 	      return dispatch(
@@ -16401,7 +16401,7 @@ function requireRetry () {
 	    }
 	  }
 	};
-	return retry;
+	return retry$1;
 }
 
 var dump;
@@ -49885,6 +49885,46 @@ const parse = function (data, opts = {}) {
  * limitations under the License.
  */
 class Util {
+    static defaultPlatform() {
+        const nodePlatform = os__default.platform();
+        const nodeArch = os__default.arch();
+        const goosMap = {
+            win32: 'windows',
+            sunos: 'solaris'
+            // others (linux, darwin, freebsd, openbsd, netbsd, aix, android) match Go already
+        };
+        const goArchMap = {
+            x64: 'amd64',
+            ia32: '386',
+            arm: 'arm',
+            arm64: 'arm64',
+            ppc64: 'ppc64le',
+            s390x: 's390x',
+            riscv64: 'riscv64',
+            loong64: 'loong64',
+            mips: 'mips',
+            mipsel: 'mipsle',
+            mips64: 'mips64',
+            mips64el: 'mips64le'
+        };
+        const goos = goosMap[nodePlatform] ?? nodePlatform;
+        const goarch = goArchMap[nodeArch] ?? nodeArch;
+        let variant;
+        if (goarch === 'arm') {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const armVersionRaw = process.config.variables?.arm_version;
+            const armVersion = Number(armVersionRaw);
+            // Go only recognizes v5/v6/v7 for GOARM. Do not emit v8+ (that would be arm64).
+            if ([5, 6, 7].includes(armVersion)) {
+                variant = `v${armVersion}`;
+            }
+        }
+        return {
+            architecture: goarch,
+            os: goos,
+            variant: variant
+        };
+    }
     static getInputList(name, opts) {
         return this.getList(getInput(name, { trimWhitespace: opts?.trimWhitespace !== false }), opts);
     }
@@ -50166,6 +50206,55 @@ function jwtDecode(token, options) {
 }
 
 /**
+ * Copyright 2026 actions-toolkit authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+async function retry(fn, opts) {
+    const { maxAttempts, delay, shouldRetry, onRetry, errorMode } = opts;
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) {
+        throw new RangeError('maxAttempts must be a positive integer');
+    }
+    const counts = errorMode === 'mostFrequent' ? new Map() : undefined;
+    let mainError;
+    let maxCount = 0;
+    for (let attempt = 1;; attempt++) {
+        try {
+            return await fn();
+        }
+        catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            if (shouldRetry && !shouldRetry(error)) {
+                throw error;
+            }
+            if (counts) {
+                const count = (counts.get(error.message) ?? 0) + 1;
+                counts.set(error.message, count);
+                if (count >= maxCount) {
+                    mainError = error;
+                    maxCount = count;
+                }
+            }
+            if (attempt === maxAttempts) {
+                throw mainError ?? error;
+            }
+            onRetry?.(error, attempt);
+            await new Promise(resolve => setTimeout(resolve, delay(attempt)));
+        }
+    }
+}
+
+/**
  * Copyright 2023 actions-toolkit authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -50210,30 +50299,23 @@ class GitHub {
     async releasesRaw(name, opts, token) {
         const url = `https://raw.githubusercontent.com/${opts.owner}/${opts.repo}/${opts.ref}/${opts.path}`;
         const headers = token ? { Authorization: `token ${token}` } : undefined;
-        let lastError;
-        for (let attempt = 0; attempt <= releasesRetryDelays.length; attempt++) {
-            try {
-                const http = new HttpClient('docker-actions-toolkit');
-                const httpResp = await http.get(url, headers);
-                const body = await text(httpResp.message);
-                const statusCode = httpResp.message.statusCode || 500;
-                if (statusCode >= 400) {
-                    const error = new Error(`Failed to get ${name} releases from ${url} with status code ${statusCode}: ${body}`);
-                    error.statusCode = statusCode;
-                    throw error;
-                }
-                return JSON.parse(body);
+        return retry(async () => {
+            const http = new HttpClient('docker-actions-toolkit');
+            const httpResp = await http.get(url, headers);
+            const body = await text(httpResp.message);
+            const statusCode = httpResp.message.statusCode || 500;
+            if (statusCode >= 400) {
+                const error = new Error(`Failed to get ${name} releases from ${url} with status code ${statusCode}: ${body}`);
+                error.statusCode = statusCode;
+                throw error;
             }
-            catch (e) {
-                lastError = e instanceof Error ? e : new Error(`${e}`);
-                if (!GitHub.isRetryableReleaseError(lastError) || attempt === releasesRetryDelays.length) {
-                    throw lastError;
-                }
-                info(`${lastError.message}. Retrying (${attempt + 1}/${releasesRetryDelays.length})...`);
-                await new Promise(resolve => setTimeout(resolve, releasesRetryDelays[attempt]));
-            }
-        }
-        throw lastError || new Error(`Failed to get ${name} releases from ${url}`);
+            return JSON.parse(body);
+        }, {
+            maxAttempts: releasesRetryDelays.length + 1,
+            delay: attempt => releasesRetryDelays[attempt - 1],
+            shouldRetry: GitHub.isRetryableReleaseError,
+            onRetry: (error, attempt) => info(`${error.message}. Retrying (${attempt}/${releasesRetryDelays.length})...`)
+        });
     }
     static isRetryableReleaseError(error) {
         const statusCode = error.statusCode;
@@ -50301,13 +50383,17 @@ class GitHub {
             jwt = GitHub.actionsRuntimeToken;
         }
         catch (e) {
-            throw new Error(`Cannot parse GitHub Actions Runtime Token: ${e.message}`);
+            throw new Error(`Cannot parse GitHub Actions Runtime Token: ${e.message}`, { cause: e });
         }
         if (!jwt) {
             throw new Error(`ACTIONS_RUNTIME_TOKEN not set`);
         }
+        if (jwt.ac === undefined) {
+            info('No access controls listed in the runtime token');
+            return;
+        }
         try {
-            JSON.parse(`${jwt.ac}`).forEach(ac => {
+            JSON.parse(jwt.ac).forEach(ac => {
                 let permission;
                 switch (ac.Permission) {
                     case 1:
@@ -50326,7 +50412,7 @@ class GitHub {
             });
         }
         catch (e) {
-            throw new Error(`Cannot parse GitHub Actions Runtime Token ACs: ${e.message}`);
+            throw new Error(`Cannot parse GitHub Actions Runtime Token ACs: ${e.message}`, { cause: e });
         }
     }
 }
@@ -50380,7 +50466,7 @@ class Git {
                 })).data[0].sha;
             }
             catch (e) {
-                throw new Error(`Cannot find remote ref for ${repo}#${ref}: ${e.message}`);
+                throw new Error(`Cannot find remote ref for ${repo}#${ref}: ${e.message}`, { cause: e });
             }
         }
         // otherwise we fall back to git ls-remote
