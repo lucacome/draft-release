@@ -21,7 +21,7 @@ __tests__/        # Jest test files (<module>.test.ts)
 __fixtures__/     # ESM-compatible mock modules for tests
 dist/             # Compiled Rollup bundle (committed, do not edit manually)
 lib/              # tsc output from manual type-checks (gitignored, not used at runtime)
-.github/          # Workflows, release category config, jactionlint config
+.github/          # Workflows, release category config, arbitre config
 docs/agents/      # Agent skill configuration (issue tracker, domain docs)
 GLOSSARY.md       # Domain glossary
 action.yml        # GitHub Action definition
@@ -121,8 +121,8 @@ markdownlint-cli2 "**/*.md"
 ### Spell check
 
 ```bash
-codespell --ignore-words-list=commitish --quiet-level=7 --skip=./dist/**,./lib/**,./node_modules/**
-# Note: "commitish" is intentionally ignored (it is a real Git term)
+codespell --ignore-words-list=commitish,arbitre --quiet-level=7 --skip=./dist/**,./lib/**,./node_modules/**
+# Note: "commitish" is intentionally ignored (it is a real Git term), as is "arbitre"
 ```
 
 ### Build + test + format all at once
@@ -151,8 +151,8 @@ git pre-commit hook runner. Excluded paths: `dist`, `lib`, `node_modules`, `.age
     `dist/` in sync automatically.
 2. **linters** (group) — prettier (runs after eslint via `depends`), eslint, knip,
     YAML via `ryl` (`ryl` lint, plus `ryl_format`, `ryl_markdown`, `ryl_markdown_format`),
-    `jactionlint` (Actions lint, config `.github/jactionlint.yaml`), markdownlint
-    (`markdownlint-cli2`), codespell (ignores `commitish`, skips `dist/**`, `lib/**`,
+    `arbitre` (Actions lint, config `.github/arbitre.yaml`), markdownlint
+    (`markdownlint-cli2`), codespell (ignores `commitish`, `arbitre`, skips `dist/**`, `lib/**`,
     `node_modules/**`), typos, sort-package-json, pkl-lint (`pkl_format`), mise,
     trailing-whitespace, end-of-file-fixer (`newlines`), fix-smart-quotes, mixed-line-ending,
     check-json (`jq`, excludes `package.json`), check-symlinks, destroyed-symlinks,
