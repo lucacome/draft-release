@@ -577,14 +577,6 @@ function isNewerVersion(newVersion: string, currentVersion: string, packageName:
   }
 }
 
-/**
- * Compares two version strings and determines if the initial version is earlier than the current one.
- * Used specifically for tracking the earliest "from" version in Dependabot updates.
- *
- * @param initialVersion - The new initial version to compare
- * @param currentInitialVersion - The current initial version to compare against
- * @returns True if the new initial version is earlier, false otherwise
- */
 const prereleasePattern = /^v?(\d+(?:\.\d+)*)(?:[-._]?(alpha|a|beta|b|rc|c|pre|preview|dev)[-._]?(\d*))?$/i
 const prereleaseRanks: Record<string, number> = {
   dev: 0,
@@ -592,11 +584,12 @@ const prereleaseRanks: Record<string, number> = {
   a: 1,
   beta: 2,
   b: 2,
-  rc: 3,
-  c: 3,
   pre: 3,
   preview: 3,
+  rc: 4,
+  c: 4,
 }
+const finalReleaseRank = 5
 
 interface NumericVersion {
   parts: number[]
@@ -612,7 +605,7 @@ function parseNumericVersion(version: string): NumericVersion | undefined {
   const suffix = match[2]?.toLowerCase()
   return {
     parts: match[1].split('.').map((part) => parseInt(part, 10)),
-    prereleaseRank: suffix ? prereleaseRanks[suffix] : 4,
+    prereleaseRank: suffix ? prereleaseRanks[suffix] : finalReleaseRank,
     prereleaseNumber: suffix && match[3] ? parseInt(match[3], 10) : 0,
   }
 }
@@ -632,6 +625,14 @@ function isEarlierNumericVersion(initial: NumericVersion, current: NumericVersio
   return initial.prereleaseNumber < current.prereleaseNumber
 }
 
+/**
+ * Compares two version strings and determines if the initial version is earlier than the current one.
+ * Used specifically for tracking the earliest "from" version in Dependabot updates.
+ *
+ * @param initialVersion - The new initial version to compare
+ * @param currentInitialVersion - The current initial version to compare against
+ * @returns True if the new initial version is earlier, false otherwise
+ */
 function isEarlierVersion(initialVersion: string, currentInitialVersion: string): boolean {
   if (!initialVersion || !currentInitialVersion) {
     return !!initialVersion
