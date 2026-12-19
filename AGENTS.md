@@ -23,8 +23,6 @@ __fixtures__/             # ESM-compatible mock modules for tests
 dist/index.js             # Compiled Rollup bundle (committed, do not edit manually)
 .github/                  # Workflows, release category config, arbitre, labeler, codeql configs
 docs/agents/              # Agent docs: issue tracker and domain docs
-.agents/skills/           # Agent skill definitions (tracked skills pinned by skills-lock.json)
-skills-lock.json          # Lockfile for agent skills
 GLOSSARY.md               # Domain glossary
 action.yml                # GitHub Action definition (inputs, outputs, runtime)
 rollup.config.ts          # Bundler config (single-file ESM output, bundles all dependencies)
@@ -482,10 +480,10 @@ if `docs/adr/` is added, read relevant ADRs before changing the affected area.
 
 ### Agent skills
 
-Tracked agent skills live in `.agents/skills/` and are pinned by `skills-lock.json`.
-`.mise.toml` enables mise skill sync (`auto_sync = true`, `prune = true`), which may create
-local skill links or manifest entries under `.agents/skills/` (such generated files are
-local and excluded from this checkout).
+Agent skills are managed by mise. `.mise.toml` enables skill sync (`auto_sync = true`,
+`prune = true`), which creates local skill links and manifest entries under `.agents/skills/`
+(these generated files are local and excluded from this checkout). Add third-party skills
+with `mise skills add`.
 
 This project uses mise for its tools, environment variables and tasks. Run `mise status`
 before adding a version manager, an `.envrc`, or a Makefile target.
