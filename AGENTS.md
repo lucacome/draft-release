@@ -145,18 +145,20 @@ Individual linters:
 ```bash
 ryl check .                     # YAML lint; auto-fix with: ryl --fix .
 rumdl check "**/*.md"           # Markdown lint; config in .markdownlint-cli2.yaml
+gh-actions-lock --verify-local  # Check .github/workflows/actions.lock is complete (offline)
 ```
 
 - The shared hk config from `lucacome/common` defines the common linters (including `rumdl`,
-  `typos`, `ryl`, and `arbitre`) and whitelists `arbitre` for `typos`. Add repo-specific
-  words in a repo `.typos.toml` if needed; typos merges it with the shared config.
+  `typos`, `ryl`, `arbitre`, and `gh-actions-lock`) and whitelists `arbitre` for `typos`. Add
+  repo-specific words in a repo `.typos.toml` if needed; typos merges it with the shared config.
 - Prettier scope differs by entry point: `yarn lint`/`yarn format` only target `**/*.ts`,
   while hk's prettier step also checks `.js`/`.mjs` config files (for example
   `eslint.config.mjs` and `jest.config.js`). `.prettierignore` excludes `dist/`, `lib/`,
   `node_modules/`, and JSON/YAML/Markdown; those formats are managed by ryl, rumdl, and jq.
 - Tool versions for `ryl`, `eslint`, `knip`, `sort-package-json`, `arbitre`,
-  `betterleaks`, `editorconfig-checker`, `hk`, `pkl`, `prettier`, `rumdl`, and `typos` are
-  managed via mise (`.mise.toml`). Run `mise install` to ensure they are available locally.
+  `betterleaks`, `editorconfig-checker`, `gh-actions-lock`, `hk`, `pkl`, `prettier`,
+  `rumdl`, and `typos` are managed via mise (`.mise.toml`). Run `mise install` to ensure
+  they are available locally.
   Node comes from `.nvmrc` via `idiomatic_version_file_enable_tools`.
 
 ### Build + test + format all at once
