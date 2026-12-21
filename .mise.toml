@@ -10,7 +10,7 @@ gh-actions-lock = "0.5.1"
 hk = "2.18.0"
 pkl = "0.33.2"
 prettier = "3.10.3"
-rumdl = "0.4.2"
+rumdl = "0.4.3"
 typos = "1.53.0"
 
 [tasks.install]
