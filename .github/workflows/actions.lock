@@ -14,6 +14,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/dependency-review-action@v5.0.1'
     '.github/workflows/labeler.yml':
+        - 'actions/checkout@v7.0.1'
         - 'actions/labeler@v7.0.0'
     '.github/workflows/lint.yml':
         - 'actions/checkout@v7.0.1'

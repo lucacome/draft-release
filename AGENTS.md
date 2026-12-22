@@ -21,7 +21,7 @@ src/                      # TypeScript source (entry: index.ts → main.ts)
 __tests__/                # Jest test files (<module>.test.ts)
 __fixtures__/             # ESM-compatible mock modules for tests
 dist/index.js             # Compiled Rollup bundle (committed, do not edit manually)
-.github/                  # Workflows, release category config, arbitre, labeler, codeql configs
+.github/                  # Workflows, release category config, arbitre, codeql configs
 docs/agents/              # Agent docs: issue tracker and domain docs
 GLOSSARY.md               # Domain glossary
 action.yml                # GitHub Action definition (inputs, outputs, runtime)
@@ -42,6 +42,9 @@ hk.pkl                    # hk hook runner config (amends shared config in lucac
 `lib/` is ignored by tooling (`.gitignore`, `.prettierignore`, `hk.pkl`, ESLint) as a
 legacy path, but no build step creates it. `tsconfig.json` emits to `./dist`, so never run
 `tsc` without `--noEmit` (see Commands).
+
+PR labeler rules come from `lucacome/common` (`labeler.yml`), checked out by
+`.github/workflows/labeler.yml`; there is no local `.github/labeler.yml`.
 
 Source modules in `src/`:
 
