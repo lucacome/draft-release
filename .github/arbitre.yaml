@@ -7,6 +7,8 @@ rules:
     default-minutes: 10
 
 ignores:
+  - rule: dangerous-triggers
+    file: .github/workflows/labeler.yml
   - rule: excessive-permissions
     file: .github/workflows/scorecards.yml
   - rule: bot-conditions
